@@ -20,6 +20,11 @@ export function createSetupInputs(
     githubToken: "",
     ignoreEmptyWorkdir: false,
     ignoreNothingToCache: false,
+    manifestSource: {
+      custom: false,
+      newestFirst: true,
+      url: "https://example.com/uv.ndjson",
+    },
     noProject: false,
     pruneCache: false,
     pythonArch: "",

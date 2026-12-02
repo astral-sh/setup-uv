@@ -8,6 +8,7 @@ import {
   getIntrinsicChecksum,
   tryGetFromToolCache,
 } from "./download/download-version";
+import { getArtifact } from "./download/manifest";
 import {
   STATE_UV_PATH,
   STATE_UV_VERSION,
@@ -145,13 +146,16 @@ async function setupUv(
   platform: Platform,
   arch: Architecture,
 ): Promise<{ uvDir: string; version: string }> {
-  const resolvedVersion = await resolveUvVersion({
-    manifestFile: inputs.manifestFile,
-    resolutionStrategy: inputs.resolutionStrategy,
-    version: inputs.version,
-    versionFile: inputs.versionFile,
-    workingDirectory: inputs.workingDirectory,
-  });
+  const { manifestSource } = inputs;
+  const resolvedVersion = await resolveUvVersion(
+    {
+      resolutionStrategy: inputs.resolutionStrategy,
+      version: inputs.version,
+      versionFile: inputs.versionFile,
+      workingDirectory: inputs.workingDirectory,
+    },
+    manifestSource,
+  );
   let checksum = inputs.checksum;
   let toolCacheName = TOOL_CACHE_NAME;
   if (inputs.requireChecksums) {
@@ -175,13 +179,34 @@ async function setupUv(
     };
   }
 
+  const artifact = await getArtifact(
+    resolvedVersion,
+    arch,
+    platform,
+    manifestSource,
+  );
+  if (artifact === undefined) {
+    const target = `version ${resolvedVersion}, arch ${arch}, platform ${platform}`;
+    throw new Error(
+      manifestSource.custom
+        ? `manifest-file does not contain ${target}.`
+        : `Could not find artifact for ${target} in ${manifestSource.url} .`,
+    );
+  }
+
+  // An explicit manifest's checksum takes precedence over the bundled table,
+  // but never over a checksum input or the checksum required above.
+  if (manifestSource.custom) {
+    checksum = checksum || artifact.checksum;
+  }
+
   const downloadResult = await downloadVersion(
     platform,
     arch,
     resolvedVersion,
+    artifact,
     checksum,
     inputs.githubToken,
-    inputs.manifestFile,
     inputs.downloadFromAstralMirror,
     toolCacheName,
   );

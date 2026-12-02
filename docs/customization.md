@@ -45,10 +45,11 @@ against the same digest. The first run may download uv again.
 By default, setup-uv reads version metadata from
 the [Astral mirror](https://releases.astral.sh/github/versions/main/v1/uv.ndjson).
 If the mirror request fails, it falls back to [`astral-sh/versions`](https://github.com/astral-sh/versions).
+Set `download-from-astral-mirror: false` to fetch the default manifest and uv release archives directly from GitHub.
 
 The `manifest-file` input lets you override that source with your own URL, for example to test
 custom uv builds or alternate download locations. Custom manifest URLs do not fall back to the
-default sources.
+default sources. The mirror setting does not change the custom manifest URL.
 
 ### Format
 

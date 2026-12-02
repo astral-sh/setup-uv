@@ -94877,8 +94877,8 @@ async function computeKeys(inputs, pythonVersion) {
 }
 
 // src/download/download-version.ts
-var import_node_fs7 = require("node:fs");
-var path15 = __toESM(require("node:path"), 1);
+var import_node_fs3 = require("node:fs");
+var path14 = __toESM(require("node:path"), 1);
 
 // node_modules/@actions/tool-cache/lib/tool-cache.js
 var crypto5 = __toESM(require("crypto"), 1);
@@ -95319,8 +95319,6 @@ function _getGlobal(key, defaultValue) {
 var TOOL_CACHE_NAME = "uv";
 var STATE_UV_PATH = "uv-path";
 var STATE_UV_VERSION = "uv-version";
-var VERSIONS_MANIFEST_URL = "https://releases.astral.sh/github/versions/main/v1/uv.ndjson";
-var GITHUB_VERSIONS_MANIFEST_URL = "https://raw.githubusercontent.com/astral-sh/versions/main/v1/uv.ndjson";
 var GITHUB_RELEASES_PREFIX = "https://github.com/astral-sh/uv/releases/download/";
 var ASTRAL_MIRROR_PREFIX = "https://releases.astral.sh/github/uv/releases/download/";
 
@@ -101106,6 +101104,118 @@ async function validateFileCheckSum(filePath, expected) {
   });
 }
 
+// src/download/download-version.ts
+function getIntrinsicChecksum(key, providedChecksum) {
+  const checksum = providedChecksum || KNOWN_CHECKSUMS[key];
+  if (!checksum) {
+    throw new Error(
+      `No bundled checksum for ${key}. With require-checksums enabled, update setup-uv or provide the checksum input for this archive.`
+    );
+  }
+  if (!/^[a-f0-9]{64}$/.test(checksum)) {
+    throw new Error(`Expected a SHA-256 checksum for ${key}.`);
+  }
+  return checksum;
+}
+function tryGetFromToolCache(arch3, version3, toolCacheName = TOOL_CACHE_NAME) {
+  debug(`Trying to get uv from tool cache for ${version3}...`);
+  const cachedVersions = findAllVersions(toolCacheName, arch3);
+  debug(`Cached versions: ${cachedVersions}`);
+  let resolvedVersion = evaluateVersions(cachedVersions, version3);
+  if (resolvedVersion === "") {
+    resolvedVersion = version3;
+  }
+  const installedPath = find(toolCacheName, resolvedVersion, arch3);
+  return { installedPath, version: resolvedVersion };
+}
+async function downloadVersion(platform2, arch3, version3, artifact, checksum, githubToken, downloadFromAstralMirror = true, toolCacheName = TOOL_CACHE_NAME) {
+  const manifestChecksum = artifact.checksum;
+  const mirrorUrl = downloadFromAstralMirror ? rewriteToMirror(artifact.downloadUrl) : void 0;
+  const downloadUrl = mirrorUrl ?? artifact.downloadUrl;
+  try {
+    return await downloadArtifact(
+      downloadUrl,
+      `uv-${arch3}-${platform2}`,
+      platform2,
+      arch3,
+      version3,
+      checksum,
+      manifestChecksum,
+      githubTokenForUrl(downloadUrl, githubToken),
+      toolCacheName
+    );
+  } catch (err) {
+    if (mirrorUrl === void 0) {
+      throw err;
+    }
+    warning2(
+      `Failed to download from mirror, falling back to GitHub Releases: ${err.message}`
+    );
+    return await downloadArtifact(
+      artifact.downloadUrl,
+      `uv-${arch3}-${platform2}`,
+      platform2,
+      arch3,
+      version3,
+      checksum,
+      manifestChecksum,
+      githubTokenForUrl(artifact.downloadUrl, githubToken),
+      toolCacheName
+    );
+  }
+}
+function rewriteToMirror(url2) {
+  if (!url2.startsWith(GITHUB_RELEASES_PREFIX)) {
+    return void 0;
+  }
+  return ASTRAL_MIRROR_PREFIX + url2.slice(GITHUB_RELEASES_PREFIX.length);
+}
+function githubTokenForUrl(downloadUrl, githubToken) {
+  try {
+    return new URL(downloadUrl).origin === "https://github.com" ? githubToken : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function downloadArtifact(downloadUrl, artifactName, platform2, arch3, version3, checksum, manifestChecksum, githubToken, toolCacheName) {
+  info2(`Downloading uv from "${downloadUrl}" ...`);
+  const downloadPath = await downloadTool(
+    downloadUrl,
+    void 0,
+    githubToken
+  );
+  await validateChecksum(
+    checksum,
+    downloadPath,
+    arch3,
+    platform2,
+    version3,
+    manifestChecksum
+  );
+  let uvDir;
+  if (platform2 === "pc-windows-msvc") {
+    try {
+      uvDir = await extractTar2(downloadPath, void 0, "x");
+    } catch (err) {
+      info2(
+        `Extracting with tar failed, falling back to zip extraction: ${err.message}`
+      );
+      const extension = getExtension(platform2);
+      const fullPathWithExtension = `${downloadPath}${extension}`;
+      await import_node_fs3.promises.copyFile(downloadPath, fullPathWithExtension);
+      uvDir = await extractZip(fullPathWithExtension);
+    }
+  } else {
+    const extractedDir = await extractTar2(downloadPath);
+    uvDir = path14.join(extractedDir, artifactName);
+  }
+  const cachedToolDir = await cacheDir(uvDir, toolCacheName, version3, arch3);
+  return { cachedToolDir, version: version3 };
+}
+function getExtension(platform2) {
+  return platform2 === "pc-windows-msvc" ? ".zip" : ".tar.gz";
+}
+
 // src/download/manifest.ts
 var import_node_readline = require("node:readline");
 var import_node_stream5 = require("node:stream");
@@ -101150,18 +101260,18 @@ function formatVariants(entries) {
 }
 
 // src/download/manifest.ts
-var cachedManifestData = /* @__PURE__ */ new Map();
+var cachedManifestData = /* @__PURE__ */ new WeakMap();
 var MANIFEST_FETCH_ATTEMPTS = 3;
-async function fetchManifest(manifestUrl = VERSIONS_MANIFEST_URL) {
-  const cachedManifest = cachedManifestData.get(manifestUrl);
+async function fetchManifest(source) {
+  const cachedManifest = cachedManifestData.get(source);
   if (cachedManifest?.complete === true) {
-    debug(`Using cached manifest data from ${manifestUrl}`);
+    debug(`Using cached manifest data from ${source.url}`);
     return cachedManifest.versions;
   }
-  const response = await fetchManifestResponse(manifestUrl);
+  const response = await fetchManifestResponse(source);
   const body2 = await response.text();
-  const versions = parseManifest(body2, manifestUrl);
-  cachedManifestData.set(manifestUrl, { complete: true, versions });
+  const versions = parseManifest(body2, source.url);
+  cachedManifestData.set(source, { complete: true, versions });
   return versions;
 }
 function parseManifest(data, sourceDescription) {
@@ -101183,30 +101293,31 @@ function parseManifest(data, sourceDescription) {
   }
   return versions;
 }
-async function getLatestVersion(manifestUrl = VERSIONS_MANIFEST_URL) {
-  const latestVersion = manifestUrl === VERSIONS_MANIFEST_URL ? (await findManifestVersion(() => true))?.version : (await fetchManifest(manifestUrl))[0]?.version;
-  if (latestVersion === void 0) {
+async function getFirstVersion(source) {
+  const version3 = (await findManifestVersion(source, () => true))?.version;
+  if (version3 === void 0) {
     throw new Error("No versions found in manifest data");
   }
-  debug(`Latest version from manifest: ${latestVersion}`);
-  return latestVersion;
+  return version3;
 }
-async function getFirstMatchingVersion(predicate) {
-  return (await findManifestVersion((versionData) => predicate(versionData.version)))?.version;
+async function getFirstMatchingVersion(predicate, source) {
+  return (await findManifestVersion(
+    source,
+    (versionData) => predicate(versionData.version)
+  ))?.version;
 }
-async function getAllVersions(manifestUrl = VERSIONS_MANIFEST_URL) {
-  info2(
-    `Getting available versions from ${manifestSource(manifestUrl)} ...`
-  );
-  const versions = await fetchManifest(manifestUrl);
+async function getAllVersions(source) {
+  info2(`Getting available versions from ${source.url} ...`);
+  const versions = await fetchManifest(source);
   return versions.map((versionData) => versionData.version);
 }
-async function getArtifact(version3, arch3, platform2, manifestUrl = VERSIONS_MANIFEST_URL) {
-  const versionData = manifestUrl === VERSIONS_MANIFEST_URL ? await findManifestVersion((candidate) => candidate.version === version3) : (await fetchManifest(manifestUrl)).find(
+async function getArtifact(version3, arch3, platform2, source) {
+  const versionData = await findManifestVersion(
+    source,
     (candidate) => candidate.version === version3
   );
   if (!versionData) {
-    debug(`Version ${version3} not found in manifest ${manifestUrl}`);
+    debug(`Version ${version3} not found in manifest ${source.url}`);
     return void 0;
   }
   const targetPlatform = `${arch3}-${platform2}`;
@@ -101229,17 +101340,17 @@ async function getArtifact(version3, arch3, platform2, manifestUrl = VERSIONS_MA
     downloadUrl: artifact.url
   };
 }
-async function fetchManifestResponse(manifestUrl) {
+async function fetchManifestResponse(source) {
   try {
-    return await fetchManifestResponseFromUrl(manifestUrl);
+    return await fetchManifestResponseFromUrl(source.url);
   } catch (error2) {
-    if (manifestUrl !== VERSIONS_MANIFEST_URL) {
+    if (source.fallbackUrl === void 0) {
       throw error2;
     }
     info2(
-      `Failed to fetch manifest from Astral mirror, falling back to GitHub: ${error2.message}`
+      `Failed to fetch manifest from ${source.url}, falling back to ${source.fallbackUrl}: ${error2.message}`
     );
-    return await fetchManifestResponseFromUrl(GITHUB_VERSIONS_MANIFEST_URL);
+    return await fetchManifestResponseFromUrl(source.fallbackUrl);
   }
 }
 async function fetchManifestResponseFromUrl(manifestUrl) {
@@ -101268,19 +101379,19 @@ async function fetchManifestResponseFromUrl(manifestUrl) {
   }
   return response;
 }
-async function findManifestVersion(predicate) {
-  const cachedManifest = cachedManifestData.get(VERSIONS_MANIFEST_URL);
+async function findManifestVersion(source, predicate) {
+  if (!source.newestFirst) {
+    return (await fetchManifest(source)).find(predicate);
+  }
+  const cachedManifest = cachedManifestData.get(source);
   const cachedVersion = cachedManifest?.versions.find(predicate);
   if (cachedVersion !== void 0 || cachedManifest?.complete === true) {
     return cachedVersion;
   }
-  const response = await fetchManifestResponse(VERSIONS_MANIFEST_URL);
+  const response = await fetchManifestResponse(source);
   if (response.body === null) {
-    const versions2 = parseManifest(
-      await response.text(),
-      VERSIONS_MANIFEST_URL
-    );
-    cachedManifestData.set(VERSIONS_MANIFEST_URL, {
+    const versions2 = parseManifest(await response.text(), source.url);
+    cachedManifestData.set(source, {
       complete: true,
       versions: versions2
     });
@@ -101300,13 +101411,9 @@ async function findManifestVersion(predicate) {
         continue;
       }
       if (versions.length === 0) {
-        rejectLegacyManifest(record, VERSIONS_MANIFEST_URL);
+        rejectLegacyManifest(record, source.url);
       }
-      const versionData = parseManifestRecord(
-        record,
-        VERSIONS_MANIFEST_URL,
-        lineNumber
-      );
+      const versionData = parseManifestRecord(record, source.url, lineNumber);
       versions.push(versionData);
       if (predicate(versionData)) {
         matchedVersion = versionData;
@@ -101321,16 +101428,10 @@ async function findManifestVersion(predicate) {
     }
   }
   if (versions.length === 0) {
-    throw new Error(`Manifest at ${VERSIONS_MANIFEST_URL} is empty.`);
+    throw new Error(`Manifest at ${source.url} is empty.`);
   }
-  cachedManifestData.set(VERSIONS_MANIFEST_URL, { complete, versions });
+  cachedManifestData.set(source, { complete, versions });
   return matchedVersion;
-}
-function manifestSource(manifestUrl) {
-  if (manifestUrl === VERSIONS_MANIFEST_URL) {
-    return VERSIONS_MANIFEST_URL;
-  }
-  return `manifest-file ${manifestUrl}`;
 }
 function parseManifestRecord(record, sourceDescription, lineNumber) {
   let parsed;
@@ -101375,482 +101476,78 @@ function isRecord(value) {
   return typeof value === "object" && value !== null;
 }
 
-// node_modules/@renovatebot/pep440/lib/version.js
-var VERSION_PATTERN = [
-  "v?",
-  "(?:",
-  /* */
-  "(?:(?<epoch>[0-9]+)!)?",
-  // epoch
-  /* */
-  "(?<release>[0-9]+(?:\\.[0-9]+)*)",
-  // release segment
-  /* */
-  "(?<pre>",
-  // pre-release
-  /*    */
-  "[-_\\.]?",
-  /*    */
-  "(?<pre_l>(a|b|c|rc|alpha|beta|pre|preview))",
-  /*    */
-  "[-_\\.]?",
-  /*    */
-  "(?<pre_n>[0-9]+)?",
-  /* */
-  ")?",
-  /* */
-  "(?<post>",
-  // post release
-  /*    */
-  "(?:-(?<post_n1>[0-9]+))",
-  /*    */
-  "|",
-  /*    */
-  "(?:",
-  /*        */
-  "[-_\\.]?",
-  /*        */
-  "(?<post_l>post|rev|r)",
-  /*        */
-  "[-_\\.]?",
-  /*        */
-  "(?<post_n2>[0-9]+)?",
-  /*    */
-  ")",
-  /* */
-  ")?",
-  /* */
-  "(?<dev>",
-  // dev release
-  /*    */
-  "[-_\\.]?",
-  /*    */
-  "(?<dev_l>dev)",
-  /*    */
-  "[-_\\.]?",
-  /*    */
-  "(?<dev_n>[0-9]+)?",
-  /* */
-  ")?",
-  ")",
-  "(?:\\+(?<local>[a-z0-9]+(?:[-_\\.][a-z0-9]+)*))?"
-  // local version
-].join("");
-var validRegex = new RegExp("^" + VERSION_PATTERN + "$", "i");
-var cleanRegex = new RegExp("^\\s*" + VERSION_PATTERN + "\\s*$", "i");
-function parse2(version3, regex) {
-  const { groups } = (regex || validRegex).exec(version3) || {};
-  if (!groups) {
-    return null;
-  }
-  const parsed = {
-    epoch: Number(groups.epoch ? groups.epoch : 0),
-    release: groups.release.split(".").map(Number),
-    pre: normalize_letter_version(groups.pre_l, groups.pre_n),
-    post: normalize_letter_version(
-      groups.post_l,
-      groups.post_n1 || groups.post_n2
-    ),
-    dev: normalize_letter_version(groups.dev_l, groups.dev_n),
-    local: parse_local_version(groups.local)
-  };
-  return parsed;
-}
-function stringify(parsed) {
-  if (!parsed) {
-    return null;
-  }
-  const { epoch, release, pre, post, dev, local } = parsed;
-  const parts = [];
-  if (epoch !== 0) {
-    parts.push(`${epoch}!`);
-  }
-  parts.push(release.join("."));
-  if (pre) {
-    parts.push(pre.join(""));
-  }
-  if (post) {
-    parts.push("." + post.join(""));
-  }
-  if (dev) {
-    parts.push("." + dev.join(""));
-  }
-  if (local) {
-    parts.push(`+${local}`);
-  }
-  return parts.join("");
-}
-function normalize_letter_version(letterIn, numberIn) {
-  let letter = letterIn;
-  let number = numberIn;
-  if (letter) {
-    if (!number) {
-      number = 0;
-    }
-    letter = letter.toLowerCase();
-    if (letter === "alpha") {
-      letter = "a";
-    } else if (letter === "beta") {
-      letter = "b";
-    } else if (["c", "pre", "preview"].includes(letter)) {
-      letter = "rc";
-    } else if (["rev", "r"].includes(letter)) {
-      letter = "post";
-    }
-    return [letter, Number(number)];
-  }
-  if (!letter && number) {
-    letter = "post";
-    return [letter, Number(number)];
-  }
-  return null;
-}
-function parse_local_version(local) {
-  if (local) {
-    return local.split(/[._-]/).map(
-      (part) => Number.isNaN(Number(part)) ? part.toLowerCase() : Number(part)
-    );
-  }
-  return null;
-}
-function explain(version3) {
-  const parsed = parse2(version3);
-  if (!parsed) {
-    return parsed;
-  }
-  const { epoch, release, pre, post, dev, local } = parsed;
-  let base_version = "";
-  if (epoch !== 0) {
-    base_version += epoch + "!";
-  }
-  base_version += release.join(".");
-  const is_prerelease = Boolean(dev || pre);
-  const is_devrelease = Boolean(dev);
-  const is_postrelease = Boolean(post);
-  return {
-    epoch,
-    release,
-    pre,
-    post: post ? post[1] : post,
-    dev: dev ? dev[1] : dev,
-    local: local ? local.join(".") : local,
-    public: stringify(parsed).split("+", 1)[0],
-    base_version,
-    is_prerelease,
-    is_devrelease,
-    is_postrelease
-  };
-}
-
-// node_modules/@renovatebot/pep440/lib/operator.js
-var operator_exports = {};
-__export(operator_exports, {
-  "!=": () => ne,
-  "<": () => lt,
-  "<=": () => le,
-  "==": () => eq,
-  "===": () => arbitrary,
-  ">": () => gt2,
-  ">=": () => ge,
-  compare: () => compare,
-  eq: () => eq,
-  ge: () => ge,
-  gt: () => gt2,
-  le: () => le,
-  lt: () => lt,
-  ne: () => ne,
-  rcompare: () => rcompare
-});
-function lt(version3, other) {
-  return compare(version3, other) < 0;
-}
-function le(version3, other) {
-  return compare(version3, other) <= 0;
-}
-function eq(version3, other) {
-  return compare(version3, other) === 0;
-}
-function ne(version3, other) {
-  return compare(version3, other) !== 0;
-}
-function ge(version3, other) {
-  return compare(version3, other) >= 0;
-}
-function gt2(version3, other) {
-  return compare(version3, other) > 0;
-}
-function arbitrary(version3, other) {
-  return version3.toLowerCase() === other.toLowerCase();
-}
-function compare(version3, other) {
-  const parsedVersion = parse2(version3);
-  const parsedOther = parse2(other);
-  const keyVersion = calculateKey(parsedVersion);
-  const keyOther = calculateKey(parsedOther);
-  return pyCompare(keyVersion, keyOther);
-}
-function rcompare(version3, other) {
-  return -compare(version3, other);
-}
-function pyCompare(elemIn, otherIn) {
-  let elem = elemIn;
-  let other = otherIn;
-  if (elem === other) {
-    return 0;
-  }
-  if (Array.isArray(elem) !== Array.isArray(other)) {
-    elem = Array.isArray(elem) ? elem : [elem];
-    other = Array.isArray(other) ? other : [other];
-  }
-  if (Array.isArray(elem)) {
-    const len = Math.min(elem.length, other.length);
-    for (let i = 0; i < len; i += 1) {
-      const res = pyCompare(elem[i], other[i]);
-      if (res !== 0) {
-        return res;
-      }
-    }
-    return elem.length - other.length;
-  }
-  if (elem === -Infinity || other === Infinity) {
-    return -1;
-  }
-  if (elem === Infinity || other === -Infinity) {
-    return 1;
-  }
-  return elem < other ? -1 : 1;
-}
-function calculateKey(input) {
-  const { epoch } = input;
-  let { release, pre, post, local, dev } = input;
-  release = release.concat();
-  release.reverse();
-  while (release.length && release[0] === 0) {
-    release.shift();
-  }
-  release.reverse();
-  if (!pre && !post && dev) pre = -Infinity;
-  else if (!pre) pre = Infinity;
-  if (!post) post = -Infinity;
-  if (!dev) dev = Infinity;
-  if (!local) {
-    local = -Infinity;
-  } else {
-    local = local.map(
-      (i) => Number.isNaN(Number(i)) ? [-Infinity, i] : [Number(i), ""]
-    );
-  }
-  return [epoch, release, pre, post, dev, local];
-}
-
-// node_modules/@renovatebot/pep440/lib/specifier.js
-var RANGE_PATTERN = [
-  "(?<operator>(===|~=|==|!=|<=|>=|<|>))",
-  "\\s*",
-  "(",
-  /*  */
-  "(?<version>(?:" + VERSION_PATTERN.replace(/\?<\w+>/g, "?:") + "))",
-  /*  */
-  "(?<prefix>\\.\\*)?",
-  /*  */
-  "|",
-  /*  */
-  "(?<legacy>[^,;\\s)]+)",
-  ")"
-].join("");
-var isEqualityOperator = (op) => ["==", "!=", "==="].includes(op);
-var rangeRegex = new RegExp("^" + RANGE_PATTERN + "$", "i");
-function parse3(ranges) {
-  if (!ranges.trim()) {
-    return [];
-  }
-  const specifiers = ranges.split(",").map((range3) => rangeRegex.exec(range3.trim()) || {}).map(({ groups }) => {
-    if (!groups) {
-      return null;
-    }
-    let { ...spec } = groups;
-    const { operator, version: version3, prefix: prefix2, legacy } = groups;
-    if (version3) {
-      spec = { ...spec, ...explain(version3) };
-      if (operator === "~=") {
-        if (spec.release.length < 2) {
-          return null;
-        }
-      }
-      if (!isEqualityOperator(operator) && spec.local) {
-        return null;
-      }
-      if (prefix2) {
-        if (!isEqualityOperator(operator) || spec.dev || spec.local) {
-          return null;
-        }
-      }
-    }
-    if (legacy && operator !== "===") {
-      return null;
-    }
-    return spec;
-  });
-  if (specifiers.filter(Boolean).length !== specifiers.length) {
-    return null;
-  }
-  return specifiers;
-}
-function filter2(versions, specifier, options = {}) {
-  const filtered = pick(versions, specifier, options);
-  if (filtered.length === 0 && options.prereleases === void 0) {
-    return pick(versions, specifier, { prereleases: true });
-  }
-  return filtered;
-}
-function maxSatisfying(versions, range3, options) {
-  const found = filter2(versions, range3, options).sort(compare);
-  return found.length === 0 ? null : found[found.length - 1];
-}
-function minSatisfying(versions, range3, options) {
-  const found = filter2(versions, range3, options).sort(compare);
-  return found.length === 0 ? null : found[0];
-}
-function pick(versions, specifier, options) {
-  const parsed = parse3(specifier);
-  if (!parsed) {
-    return [];
-  }
-  return versions.filter((version3) => {
-    const explained = explain(version3);
-    if (!parsed.length) {
-      return explained && !(explained.is_prerelease && !options.prereleases);
-    }
-    return parsed.reduce((pass, spec) => {
-      if (!pass) {
-        return false;
-      }
-      return contains({ ...spec, ...options }, { version: version3, explained });
-    }, true);
-  });
-}
-function satisfies3(version3, specifier, options = {}) {
-  const filtered = pick([version3], specifier, options);
-  return filtered.length === 1;
-}
-function arrayStartsWith(array, prefix2) {
-  if (prefix2.length > array.length) {
-    return false;
-  }
-  for (let i = 0; i < prefix2.length; i += 1) {
-    if (prefix2[i] !== array[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-function contains(specifier, input) {
-  const { explained } = input;
-  let { version: version3 } = input;
-  const { ...spec } = specifier;
-  if (spec.prereleases === void 0) {
-    spec.prereleases = spec.is_prerelease;
-  }
-  if (explained && explained.is_prerelease && !spec.prereleases) {
-    return false;
-  }
-  if (spec.operator === "~=") {
-    let compatiblePrefix = spec.release.slice(0, -1).concat("*").join(".");
-    if (spec.epoch) {
-      compatiblePrefix = spec.epoch + "!" + compatiblePrefix;
-    }
-    return satisfies3(version3, `>=${spec.version}, ==${compatiblePrefix}`, {
-      prereleases: spec.prereleases
-    });
-  }
-  if (spec.prefix) {
-    const isMatching = explained.epoch === spec.epoch && arrayStartsWith(explained.release, spec.release);
-    const isEquality = spec.operator !== "!=";
-    return isEquality ? isMatching : !isMatching;
-  }
-  if (explained) {
-    if (explained.local && spec.version) {
-      version3 = explained.public;
-      spec.version = explain(spec.version).public;
-    }
-  }
-  if (spec.operator === "<" || spec.operator === ">") {
-    if (eq(spec.release.join("."), explained.release.join("."))) {
-      return false;
-    }
-  }
-  const op = operator_exports[spec.operator];
-  return op(version3, spec.version || spec.legacy);
-}
-function validRange(specifier) {
-  return Boolean(parse3(specifier));
-}
-
-// src/version/resolve.ts
-var semver5 = __toESM(require_semver5(), 1);
-
-// src/download/checksum/known-version.ts
-var semver4 = __toESM(require_semver5(), 1);
-var VERSION_IN_CHECKSUM_KEY_PATTERN = /-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$/;
-function getLatestKnownVersion() {
-  const versions = /* @__PURE__ */ new Set();
-  for (const key of Object.keys(KNOWN_CHECKSUMS)) {
-    const version3 = key.match(VERSION_IN_CHECKSUM_KEY_PATTERN)?.[1];
-    if (version3 !== void 0) {
-      versions.add(version3);
-    }
-  }
-  const latestVersion = [...versions].sort(semver4.rcompare)[0];
-  if (!latestVersion) {
-    throw new Error("Could not determine latest known version from checksums.");
-  }
-  return latestVersion;
-}
-
-// src/version/specifier.ts
-function normalizeVersionSpecifier(specifier) {
-  const trimmedSpecifier = specifier.trim();
-  if (trimmedSpecifier.startsWith("==")) {
-    const pinnedVersion = trimmedSpecifier.slice(2).trim();
-    if (isExplicitVersion(pinnedVersion)) {
-      return pinnedVersion;
-    }
-  }
-  return trimmedSpecifier;
-}
-function parseVersionSpecifier(specifier) {
-  const raw = specifier.trim();
-  const normalized = normalizeVersionSpecifier(raw);
-  if (normalized === "latest") {
-    return {
-      kind: "latest",
-      normalized: "latest",
-      raw
-    };
-  }
-  if (isExplicitVersion(normalized)) {
-    return {
-      kind: "exact",
-      normalized,
-      raw
-    };
-  }
-  return {
-    isSimpleMinimumVersionSpecifier: raw.includes(">") && !raw.includes(","),
-    kind: "range",
-    normalized,
-    raw
-  };
-}
-
-// src/version/version-request-resolver.ts
-var path14 = __toESM(require("node:path"), 1);
-
-// src/version/file-parser.ts
+// src/utils/inputs.ts
 var import_node_fs6 = __toESM(require("node:fs"), 1);
+var import_node_path2 = __toESM(require("node:path"), 1);
+
+// src/version/tool-versions-file.ts
+var import_node_fs4 = __toESM(require("node:fs"), 1);
+function getUvVersionFromToolVersions(filePath) {
+  const versions = getToolVersions(filePath, "uv");
+  if (versions === void 0 || versions.length !== 1) {
+    return void 0;
+  }
+  const version3 = stripVersionPrefix(versions[0]);
+  if (isPath(version3)) {
+    warning(
+      `The uv version ${versions[0]} in .tool-versions is not supported. Paths are not allowed.`
+    );
+    return void 0;
+  }
+  if (version3.startsWith("ref")) {
+    warning(
+      "The ref syntax of .tool-versions is not supported. Please use a released version instead."
+    );
+    return void 0;
+  }
+  return version3;
+}
+function getPythonVersionFromToolVersions(filePath) {
+  const versions = getToolVersions(filePath, "python");
+  if (versions === void 0 || versions.length === 0) {
+    return void 0;
+  }
+  if (versions.length > 1) {
+    warning(
+      "Multiple Python versions in .tool-versions are not supported. The Python entry will be ignored."
+    );
+    return void 0;
+  }
+  const version3 = stripVersionPrefix(versions[0]);
+  if (version3 === "system" || version3.startsWith("ref:") || version3.startsWith("path:") || isPath(version3)) {
+    warning(
+      `The Python version ${versions[0]} in .tool-versions is not supported. The Python entry will be ignored.`
+    );
+    return void 0;
+  }
+  return version3;
+}
+function getToolVersions(filePath, toolName) {
+  if (!filePath.endsWith(".tool-versions")) {
+    return void 0;
+  }
+  const fileContents = import_node_fs4.default.readFileSync(filePath, "utf8");
+  for (const line of fileContents.split("\n")) {
+    const content = line.split("#", 1)[0].trim();
+    if (content === "") {
+      continue;
+    }
+    const [tool, ...versions] = content.split(/\s+/);
+    if (tool === toolName) {
+      return versions;
+    }
+  }
+  return void 0;
+}
+function stripVersionPrefix(version3) {
+  return version3.startsWith("v") ? version3.slice(1) : version3;
+}
+function isPath(version3) {
+  return version3.includes("/") || version3.includes("\\");
+}
 
 // src/utils/config-file.ts
-var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_fs5 = __toESM(require("node:fs"), 1);
 
 // node_modules/smol-toml/dist/date.js
 var DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})?[T ]?(?:(\d{2}):\d{2}(?::\d{2}(?:\.\d+)?)?)?(Z|[-+]\d{2}:\d{2})?$/i;
@@ -102430,7 +102127,7 @@ function peekTable(key, table, meta, type) {
   }
   return [k, t, state3.c];
 }
-function parse4(toml, { maxDepth = 1e3, integersAsBigInt } = {}) {
+function parse2(toml, { maxDepth = 1e3, integersAsBigInt } = {}) {
   let ctx = { s: toml, p: 0, d: maxDepth };
   let res = {};
   let meta = {};
@@ -102499,10 +102196,10 @@ function parse4(toml, { maxDepth = 1e3, integersAsBigInt } = {}) {
 
 // src/utils/config-file.ts
 function getConfigValueFromTomlFile(filePath, key) {
-  if (!import_node_fs3.default.existsSync(filePath) || !filePath.endsWith(".toml")) {
+  if (!import_node_fs5.default.existsSync(filePath) || !filePath.endsWith(".toml")) {
     return void 0;
   }
-  const fileContent = import_node_fs3.default.readFileSync(filePath, "utf-8");
+  const fileContent = import_node_fs5.default.readFileSync(filePath, "utf-8");
   return getConfigValueFromTomlContent(filePath, fileContent, key);
 }
 function getConfigValueFromTomlContent(filePath, fileContent, key) {
@@ -102510,582 +102207,27 @@ function getConfigValueFromTomlContent(filePath, fileContent, key) {
     return void 0;
   }
   if (filePath.endsWith("pyproject.toml")) {
-    const tomlContent2 = parse4(fileContent);
+    const tomlContent2 = parse2(fileContent);
     return tomlContent2?.tool?.uv?.[key];
   }
-  const tomlContent = parse4(fileContent);
+  const tomlContent = parse2(fileContent);
   return tomlContent[key];
 }
 
-// src/version/requirements-file.ts
-function getUvVersionFromRequirementsText(fileContent) {
-  return getUvVersionFromAllDependencies(fileContent.split("\n"));
-}
-function getUvVersionFromParsedPyproject(pyproject) {
-  const dependencies = pyproject?.project?.dependencies || [];
-  const optionalDependencies = Object.values(
-    pyproject?.project?.["optional-dependencies"] || {}
-  ).flat();
-  const devDependencies = Object.values(
-    pyproject?.["dependency-groups"] || {}
-  ).flat().filter((item) => typeof item === "string");
-  return getUvVersionFromAllDependencies(
-    dependencies.concat(optionalDependencies, devDependencies)
-  );
-}
-function parsePyprojectContent(pyprojectContent) {
-  return parse4(pyprojectContent);
-}
-function getUvVersionFromAllDependencies(allDependencies) {
-  return allDependencies.map(getUvVersionFromDependency).find((version3) => version3 !== void 0);
-}
-function getUvVersionFromDependency(dependency) {
-  const dependencyWithoutMarker = dependency.split(";", 1)[0]?.trim();
-  return dependencyWithoutMarker?.match(/^uv\s*((?:[=<>~!]+\s*[^\s,]+\s*,?\s*)+)/)?.[1].replace(/\s/g, "");
-}
-
-// src/version/tool-versions-file.ts
-var import_node_fs4 = __toESM(require("node:fs"), 1);
-function getUvVersionFromToolVersions(filePath) {
-  const versions = getToolVersions(filePath, "uv");
-  if (versions === void 0 || versions.length !== 1) {
-    return void 0;
-  }
-  const version3 = stripVersionPrefix(versions[0]);
-  if (isPath(version3)) {
-    warning(
-      `The uv version ${versions[0]} in .tool-versions is not supported. Paths are not allowed.`
-    );
-    return void 0;
-  }
-  if (version3.startsWith("ref")) {
-    warning(
-      "The ref syntax of .tool-versions is not supported. Please use a released version instead."
-    );
-    return void 0;
-  }
-  return version3;
-}
-function getPythonVersionFromToolVersions(filePath) {
-  const versions = getToolVersions(filePath, "python");
-  if (versions === void 0 || versions.length === 0) {
-    return void 0;
-  }
-  if (versions.length > 1) {
-    warning(
-      "Multiple Python versions in .tool-versions are not supported. The Python entry will be ignored."
-    );
-    return void 0;
-  }
-  const version3 = stripVersionPrefix(versions[0]);
-  if (version3 === "system" || version3.startsWith("ref:") || version3.startsWith("path:") || isPath(version3)) {
-    warning(
-      `The Python version ${versions[0]} in .tool-versions is not supported. The Python entry will be ignored.`
-    );
-    return void 0;
-  }
-  return version3;
-}
-function getToolVersions(filePath, toolName) {
-  if (!filePath.endsWith(".tool-versions")) {
-    return void 0;
-  }
-  const fileContents = import_node_fs4.default.readFileSync(filePath, "utf8");
-  for (const line of fileContents.split("\n")) {
-    const content = line.split("#", 1)[0].trim();
-    if (content === "") {
-      continue;
-    }
-    const [tool, ...versions] = content.split(/\s+/);
-    if (tool === toolName) {
-      return versions;
-    }
-  }
-  return void 0;
-}
-function stripVersionPrefix(version3) {
-  return version3.startsWith("v") ? version3.slice(1) : version3;
-}
-function isPath(version3) {
-  return version3.includes("/") || version3.includes("\\");
-}
-
-// src/version/uv-lock-file.ts
-var import_node_fs5 = __toESM(require("node:fs"), 1);
-function getUvVersionFromUvLock(filePath) {
-  const fileContent = import_node_fs5.default.readFileSync(filePath, "utf-8");
-  return getUvVersionFromUvLockContent(fileContent);
-}
-function getUvVersionFromUvLockContent(fileContent) {
-  const parsed = parse4(fileContent);
-  const uvPackage = parsed.package?.find((pkg) => pkg.name === "uv");
-  return uvPackage?.version;
-}
-
-// src/version/file-parser.ts
-var VERSION_FILE_PARSERS = [
-  {
-    format: ".tool-versions",
-    parse: (filePath) => getUvVersionFromToolVersions(filePath),
-    supports: (filePath) => filePath.endsWith(".tool-versions")
-  },
-  {
-    format: "uv.toml",
-    parse: (filePath) => {
-      const fileContent = import_node_fs6.default.readFileSync(filePath, "utf-8");
-      return getConfigValueFromTomlContent(
-        filePath,
-        fileContent,
-        "required-version"
-      );
-    },
-    supports: (filePath) => filePath.endsWith("uv.toml")
-  },
-  {
-    format: "pyproject.toml",
-    parse: (filePath) => {
-      const fileContent = import_node_fs6.default.readFileSync(filePath, "utf-8");
-      const pyproject = parsePyprojectContent(fileContent);
-      const requiredVersion = pyproject.tool?.uv?.["required-version"];
-      if (requiredVersion !== void 0) {
-        return requiredVersion;
-      }
-      return getUvVersionFromParsedPyproject(pyproject);
-    },
-    supports: (filePath) => filePath.endsWith("pyproject.toml")
-  },
-  {
-    format: "uv.lock",
-    parse: (filePath) => getUvVersionFromUvLock(filePath),
-    supports: (filePath) => filePath.endsWith("uv.lock")
-  },
-  {
-    format: "requirements",
-    parse: (filePath) => {
-      const fileContent = import_node_fs6.default.readFileSync(filePath, "utf-8");
-      return getUvVersionFromRequirementsText(fileContent);
-    },
-    supports: (filePath) => filePath.endsWith(".txt")
-  }
-];
-function getParsedVersionFile(filePath) {
-  info2(`Trying to find version for uv in: ${filePath}`);
-  if (!import_node_fs6.default.existsSync(filePath)) {
-    info2(`Could not find file: ${filePath}`);
-    return void 0;
-  }
-  const parser = getVersionFileParser(filePath);
-  if (parser === void 0) {
-    return void 0;
-  }
-  try {
-    const specifier = parser.parse(filePath);
-    if (specifier === void 0) {
-      return void 0;
-    }
-    const normalizedSpecifier = normalizeVersionSpecifier(specifier);
-    info2(`Found version for uv in ${filePath}: ${normalizedSpecifier}`);
-    return {
-      format: parser.format,
-      specifier: normalizedSpecifier
-    };
-  } catch (error2) {
-    warning2(`Error while parsing ${filePath}: ${error2.message}`);
-    return void 0;
-  }
-}
-function getVersionFileParser(filePath) {
-  return VERSION_FILE_PARSERS.find((parser) => parser.supports(filePath));
-}
-
-// src/version/version-request-resolver.ts
-var VersionRequestContext = class {
-  version;
-  versionFile;
-  workingDirectory;
-  parsedFiles = /* @__PURE__ */ new Map();
-  constructor(version3, versionFile, workingDirectory) {
-    this.version = version3;
-    this.versionFile = versionFile;
-    this.workingDirectory = workingDirectory;
-  }
-  getVersionFile(filePath) {
-    const cachedResult = this.parsedFiles.get(filePath);
-    if (cachedResult !== void 0 || this.parsedFiles.has(filePath)) {
-      return cachedResult;
-    }
-    const result = getParsedVersionFile(filePath);
-    this.parsedFiles.set(filePath, result);
-    return result;
-  }
-  getWorkspaceCandidates() {
-    return [
-      {
-        source: "uv.toml",
-        sourcePath: path14.join(this.workingDirectory, "uv.toml")
-      },
-      {
-        source: "pyproject.toml",
-        sourcePath: path14.join(this.workingDirectory, "pyproject.toml")
-      }
-    ];
-  }
-};
-var ExplicitInputVersionResolver = class {
-  resolve(context3) {
-    if (context3.version === void 0) {
-      return void 0;
-    }
-    return {
-      source: "input",
-      specifier: normalizeVersionSpecifier(context3.version)
-    };
-  }
-};
-var VersionFileVersionResolver = class {
-  resolve(context3) {
-    if (context3.versionFile === void 0) {
-      return void 0;
-    }
-    const versionFile = context3.getVersionFile(context3.versionFile);
-    if (versionFile === void 0) {
-      throw new Error(
-        `Could not determine uv version from file: ${context3.versionFile}`
-      );
-    }
-    return {
-      format: versionFile.format,
-      source: "version-file",
-      sourcePath: context3.versionFile,
-      specifier: versionFile.specifier
-    };
-  }
-};
-var WorkspaceVersionResolver = class {
-  resolve(context3) {
-    for (const candidate of context3.getWorkspaceCandidates()) {
-      const versionFile = context3.getVersionFile(candidate.sourcePath);
-      if (versionFile === void 0) {
-        continue;
-      }
-      return {
-        format: versionFile.format,
-        source: candidate.source,
-        sourcePath: candidate.sourcePath,
-        specifier: versionFile.specifier
-      };
-    }
-    info2(
-      "Could not determine uv version from uv.toml or pyproject.toml. Falling back to latest."
-    );
-    return void 0;
-  }
-};
-var LatestVersionResolver = class {
-  resolve() {
-    return {
-      source: "default",
-      specifier: "latest"
-    };
-  }
-};
-var VERSION_REQUEST_RESOLVERS = [
-  new ExplicitInputVersionResolver(),
-  new VersionFileVersionResolver(),
-  new WorkspaceVersionResolver(),
-  new LatestVersionResolver()
-];
-function resolveVersionRequest(options) {
-  const context3 = new VersionRequestContext(
-    emptyToUndefined(options.version),
-    emptyToUndefined(options.versionFile),
-    options.workingDirectory
-  );
-  for (const resolver of VERSION_REQUEST_RESOLVERS) {
-    const request = resolver.resolve(context3);
-    if (request !== void 0) {
-      return request;
-    }
-  }
-  throw new Error("Could not resolve a requested uv version.");
-}
-function emptyToUndefined(value) {
-  return value === void 0 || value === "" ? void 0 : value;
-}
-
-// src/version/resolve.ts
-var ExactVersionResolver = class {
-  async resolve(context3) {
-    if (context3.parsedSpecifier.kind !== "exact") {
-      return void 0;
-    }
-    debug(
-      `Version ${context3.parsedSpecifier.normalized} is an explicit version.`
-    );
-    return context3.parsedSpecifier.normalized;
-  }
-};
-var LatestVersionResolver2 = class {
-  async resolve(context3) {
-    const shouldUseLatestVersion = context3.parsedSpecifier.kind === "latest" || context3.parsedSpecifier.kind === "range" && context3.parsedSpecifier.isSimpleMinimumVersionSpecifier && context3.resolutionStrategy === "highest";
-    if (!shouldUseLatestVersion) {
-      return void 0;
-    }
-    if (context3.parsedSpecifier.kind === "range" && context3.parsedSpecifier.isSimpleMinimumVersionSpecifier) {
-      info2("Found minimum version specifier, using latest version");
-    }
-    const latestVersion = await getLatestVersion(context3.manifestUrl);
-    if (context3.parsedSpecifier.kind === "range" && context3.parsedSpecifier.isSimpleMinimumVersionSpecifier && !satisfies3(latestVersion, context3.parsedSpecifier.raw)) {
-      throw new Error(`No version found for ${context3.parsedSpecifier.raw}`);
-    }
-    return latestVersion;
-  }
-};
-var RangeVersionResolver = class {
-  async resolve(context3) {
-    if (context3.parsedSpecifier.kind !== "range") {
-      return void 0;
-    }
-    let resolvedVersion;
-    if (context3.resolutionStrategy === "highest" && (context3.manifestUrl === void 0 || context3.manifestUrl === VERSIONS_MANIFEST_URL)) {
-      resolvedVersion = await findHighestSatisfyingVersion(
-        context3.parsedSpecifier.normalized
-      );
-    } else {
-      const availableVersions = await getAllVersions(context3.manifestUrl);
-      debug(`Available versions: ${availableVersions}`);
-      resolvedVersion = context3.resolutionStrategy === "lowest" ? minSatisfying3(availableVersions, context3.parsedSpecifier.normalized) : maxSatisfying2(
-        availableVersions,
-        context3.parsedSpecifier.normalized
-      );
-    }
-    if (resolvedVersion === void 0) {
-      throw new Error(`No version found for ${context3.parsedSpecifier.raw}`);
-    }
-    return resolvedVersion;
-  }
-};
-var CONCRETE_VERSION_RESOLVERS = [
-  new ExactVersionResolver(),
-  new LatestVersionResolver2(),
-  new RangeVersionResolver()
-];
-async function resolveUvVersion(options) {
-  const request = resolveVersionRequest(options);
-  const resolutionStrategy = options.resolutionStrategy ?? "highest";
-  const version3 = await resolveVersion(
-    request.specifier,
-    options.manifestFile,
-    resolutionStrategy
-  );
-  return version3;
-}
-async function resolveVersion(versionInput, manifestUrl, resolutionStrategy = "highest") {
-  debug(`Resolving version: ${versionInput}`);
-  if (versionInput.trim() === "latest-known") {
-    return getLatestKnownVersion();
-  }
-  const context3 = {
-    manifestUrl,
-    parsedSpecifier: parseVersionSpecifier(versionInput),
-    resolutionStrategy
-  };
-  for (const resolver of CONCRETE_VERSION_RESOLVERS) {
-    const version3 = await resolver.resolve(context3);
-    if (version3 !== void 0) {
-      return version3;
-    }
-  }
-  throw new Error(`No version found for ${versionInput}`);
-}
-async function findHighestSatisfyingVersion(versionSpecifier) {
-  const semverRange = isPep440Specifier(versionSpecifier) ? null : semver5.validRange(versionSpecifier);
-  if (semverRange !== null) {
-    const semverMatch = await getFirstMatchingVersion(
-      (version3) => semver5.satisfies(version3, semverRange)
-    );
-    if (semverMatch !== void 0) {
-      debug(
-        `Found a version that satisfies the semver range: ${semverMatch}`
-      );
-      return semverMatch;
-    }
-  }
-  const pep440Match = await getFirstMatchingVersion(
-    (version3) => satisfies3(version3, versionSpecifier)
-  );
-  if (pep440Match !== void 0) {
-    debug(
-      `Found a version that satisfies the pep440 specifier: ${pep440Match}`
-    );
-  }
-  return pep440Match;
-}
-function isPep440Specifier(versionSpecifier) {
-  return validRange(versionSpecifier);
-}
-function maxSatisfying2(versions, version3) {
-  const maxSemver = isPep440Specifier(version3) ? "" : evaluateVersions(versions, version3);
-  if (maxSemver !== "") {
-    debug(`Found a version that satisfies the semver range: ${maxSemver}`);
-    return maxSemver;
-  }
-  const maxPep440 = maxSatisfying(versions, version3);
-  if (maxPep440 !== null) {
-    debug(
-      `Found a version that satisfies the pep440 specifier: ${maxPep440}`
-    );
-    return maxPep440;
-  }
-  return void 0;
-}
-function minSatisfying3(versions, version3) {
-  const minSemver = isPep440Specifier(version3) ? null : semver5.minSatisfying(versions, version3);
-  if (minSemver !== null) {
-    debug(`Found a version that satisfies the semver range: ${minSemver}`);
-    return minSemver;
-  }
-  const minPep440 = minSatisfying(versions, version3);
-  if (minPep440 !== null) {
-    debug(
-      `Found a version that satisfies the pep440 specifier: ${minPep440}`
-    );
-    return minPep440;
-  }
-  return void 0;
-}
-
-// src/download/download-version.ts
-function getIntrinsicChecksum(key, providedChecksum) {
-  const checksum = providedChecksum || KNOWN_CHECKSUMS[key];
-  if (!checksum) {
-    throw new Error(
-      `No bundled checksum for ${key}. With require-checksums enabled, update setup-uv or provide the checksum input for this archive.`
-    );
-  }
-  if (!/^[a-f0-9]{64}$/.test(checksum)) {
-    throw new Error(`Expected a SHA-256 checksum for ${key}.`);
-  }
-  return checksum;
-}
-function tryGetFromToolCache(arch3, version3, toolCacheName = TOOL_CACHE_NAME) {
-  debug(`Trying to get uv from tool cache for ${version3}...`);
-  const cachedVersions = findAllVersions(toolCacheName, arch3);
-  debug(`Cached versions: ${cachedVersions}`);
-  let resolvedVersion = evaluateVersions(cachedVersions, version3);
-  if (resolvedVersion === "") {
-    resolvedVersion = version3;
-  }
-  const installedPath = find(toolCacheName, resolvedVersion, arch3);
-  return { installedPath, version: resolvedVersion };
-}
-async function downloadVersion(platform2, arch3, version3, checksum, githubToken, manifestUrl, downloadFromAstralMirror = true, toolCacheName = TOOL_CACHE_NAME) {
-  const artifact = await getArtifact(version3, arch3, platform2, manifestUrl);
-  if (!artifact) {
-    throw new Error(
-      getMissingArtifactMessage(version3, arch3, platform2, manifestUrl)
-    );
-  }
-  const resolvedChecksum = manifestUrl === void 0 ? checksum : resolveChecksum(checksum, artifact.checksum);
-  const manifestChecksum = artifact.checksum;
-  const mirrorUrl = downloadFromAstralMirror ? rewriteToMirror(artifact.downloadUrl) : void 0;
-  const downloadUrl = mirrorUrl ?? artifact.downloadUrl;
-  try {
-    return await downloadArtifact(
-      downloadUrl,
-      `uv-${arch3}-${platform2}`,
-      platform2,
-      arch3,
-      version3,
-      resolvedChecksum,
-      manifestChecksum,
-      githubTokenForUrl(downloadUrl, githubToken),
-      toolCacheName
-    );
-  } catch (err) {
-    if (mirrorUrl === void 0) {
-      throw err;
-    }
-    warning2(
-      `Failed to download from mirror, falling back to GitHub Releases: ${err.message}`
-    );
-    return await downloadArtifact(
-      artifact.downloadUrl,
-      `uv-${arch3}-${platform2}`,
-      platform2,
-      arch3,
-      version3,
-      resolvedChecksum,
-      manifestChecksum,
-      githubTokenForUrl(artifact.downloadUrl, githubToken),
-      toolCacheName
-    );
-  }
-}
-function rewriteToMirror(url2) {
-  if (!url2.startsWith(GITHUB_RELEASES_PREFIX)) {
-    return void 0;
-  }
-  return ASTRAL_MIRROR_PREFIX + url2.slice(GITHUB_RELEASES_PREFIX.length);
-}
-function githubTokenForUrl(downloadUrl, githubToken) {
-  try {
-    return new URL(downloadUrl).origin === "https://github.com" ? githubToken : void 0;
-  } catch {
-    return void 0;
-  }
-}
-async function downloadArtifact(downloadUrl, artifactName, platform2, arch3, version3, checksum, manifestChecksum, githubToken, toolCacheName) {
-  info2(`Downloading uv from "${downloadUrl}" ...`);
-  const downloadPath = await downloadTool(
-    downloadUrl,
-    void 0,
-    githubToken
-  );
-  await validateChecksum(
-    checksum,
-    downloadPath,
-    arch3,
-    platform2,
-    version3,
-    manifestChecksum
-  );
-  let uvDir;
-  if (platform2 === "pc-windows-msvc") {
-    try {
-      uvDir = await extractTar2(downloadPath, void 0, "x");
-    } catch (err) {
-      info2(
-        `Extracting with tar failed, falling back to zip extraction: ${err.message}`
-      );
-      const extension = getExtension(platform2);
-      const fullPathWithExtension = `${downloadPath}${extension}`;
-      await import_node_fs7.promises.copyFile(downloadPath, fullPathWithExtension);
-      uvDir = await extractZip(fullPathWithExtension);
-    }
-  } else {
-    const extractedDir = await extractTar2(downloadPath);
-    uvDir = path15.join(extractedDir, artifactName);
-  }
-  const cachedToolDir = await cacheDir(uvDir, toolCacheName, version3, arch3);
-  return { cachedToolDir, version: version3 };
-}
-function getMissingArtifactMessage(version3, arch3, platform2, manifestUrl) {
-  if (manifestUrl === void 0) {
-    return `Could not find artifact for version ${version3}, arch ${arch3}, platform ${platform2} in ${VERSIONS_MANIFEST_URL} .`;
-  }
-  return `manifest-file does not contain version ${version3}, arch ${arch3}, platform ${platform2}.`;
-}
-function resolveChecksum(checksum, manifestChecksum) {
-  return checksum !== void 0 && checksum !== "" ? checksum : manifestChecksum;
-}
-function getExtension(platform2) {
-  return platform2 === "pc-windows-msvc" ? ".zip" : ".tar.gz";
-}
-
 // src/utils/inputs.ts
-var import_node_fs8 = __toESM(require("node:fs"), 1);
-var import_node_path2 = __toESM(require("node:path"), 1);
+var VERSIONS_MANIFEST_URL = "https://releases.astral.sh/github/versions/main/v1/uv.ndjson";
+var GITHUB_VERSIONS_MANIFEST_URL = "https://raw.githubusercontent.com/astral-sh/versions/main/v1/uv.ndjson";
+var ASTRAL_MANIFEST = {
+  custom: false,
+  fallbackUrl: GITHUB_VERSIONS_MANIFEST_URL,
+  newestFirst: true,
+  url: VERSIONS_MANIFEST_URL
+};
+var GITHUB_MANIFEST = {
+  custom: false,
+  newestFirst: true,
+  url: GITHUB_VERSIONS_MANIFEST_URL
+};
 function loadInputs() {
   const workingDirectory = getInput("working-directory");
   const version3 = getInput("version");
@@ -103117,8 +102259,8 @@ function loadInputs() {
   const toolDir = getToolDir(workingDirectory);
   const pythonDir = getUvPythonDir();
   const githubToken = getInput("github-token");
-  const manifestFile = getManifestFile();
   const downloadFromAstralMirror = getInput("download-from-astral-mirror") === "true";
+  const manifestSource = getManifestSource(downloadFromAstralMirror);
   const addProblemMatchers = getInput("add-problem-matchers") === "true";
   const quiet2 = getInput("quiet") === "true";
   const resolutionStrategy = getResolutionStrategy();
@@ -103136,7 +102278,7 @@ function loadInputs() {
     githubToken,
     ignoreEmptyWorkdir,
     ignoreNothingToCache,
-    manifestFile,
+    manifestSource,
     noProject,
     pruneCache,
     pythonArch,
@@ -103171,7 +102313,7 @@ function getPythonVersion(versionFile) {
   if (process.env.UV_PYTHON !== void 0 && process.env.UV_PYTHON !== "") {
     return "";
   }
-  if (versionFile === "" || !import_node_fs8.default.existsSync(versionFile)) {
+  if (versionFile === "" || !import_node_fs6.default.existsSync(versionFile)) {
     return "";
   }
   try {
@@ -103369,12 +102511,12 @@ function resolveRelativePath(workingDirectory, inputPath) {
   );
   return hasNegation ? `!${resolvedPath}` : resolvedPath;
 }
-function getManifestFile() {
-  const manifestFileInput = getInput("manifest-file");
-  if (manifestFileInput !== "") {
-    return manifestFileInput;
+function getManifestSource(useAstralMirror) {
+  const manifestFile = getInput("manifest-file");
+  if (manifestFile !== "") {
+    return { custom: true, newestFirst: false, url: manifestFile };
   }
-  return void 0;
+  return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
 }
 function getResolutionStrategy() {
   const resolutionStrategyInput = getInput("resolution-strategy");
@@ -103473,6 +102615,855 @@ async function getPythonRuntimeId(inputs) {
       { cause: error2 }
     );
   }
+}
+
+// node_modules/@renovatebot/pep440/lib/version.js
+var VERSION_PATTERN = [
+  "v?",
+  "(?:",
+  /* */
+  "(?:(?<epoch>[0-9]+)!)?",
+  // epoch
+  /* */
+  "(?<release>[0-9]+(?:\\.[0-9]+)*)",
+  // release segment
+  /* */
+  "(?<pre>",
+  // pre-release
+  /*    */
+  "[-_\\.]?",
+  /*    */
+  "(?<pre_l>(a|b|c|rc|alpha|beta|pre|preview))",
+  /*    */
+  "[-_\\.]?",
+  /*    */
+  "(?<pre_n>[0-9]+)?",
+  /* */
+  ")?",
+  /* */
+  "(?<post>",
+  // post release
+  /*    */
+  "(?:-(?<post_n1>[0-9]+))",
+  /*    */
+  "|",
+  /*    */
+  "(?:",
+  /*        */
+  "[-_\\.]?",
+  /*        */
+  "(?<post_l>post|rev|r)",
+  /*        */
+  "[-_\\.]?",
+  /*        */
+  "(?<post_n2>[0-9]+)?",
+  /*    */
+  ")",
+  /* */
+  ")?",
+  /* */
+  "(?<dev>",
+  // dev release
+  /*    */
+  "[-_\\.]?",
+  /*    */
+  "(?<dev_l>dev)",
+  /*    */
+  "[-_\\.]?",
+  /*    */
+  "(?<dev_n>[0-9]+)?",
+  /* */
+  ")?",
+  ")",
+  "(?:\\+(?<local>[a-z0-9]+(?:[-_\\.][a-z0-9]+)*))?"
+  // local version
+].join("");
+var validRegex = new RegExp("^" + VERSION_PATTERN + "$", "i");
+var cleanRegex = new RegExp("^\\s*" + VERSION_PATTERN + "\\s*$", "i");
+function parse3(version3, regex) {
+  const { groups } = (regex || validRegex).exec(version3) || {};
+  if (!groups) {
+    return null;
+  }
+  const parsed = {
+    epoch: Number(groups.epoch ? groups.epoch : 0),
+    release: groups.release.split(".").map(Number),
+    pre: normalize_letter_version(groups.pre_l, groups.pre_n),
+    post: normalize_letter_version(
+      groups.post_l,
+      groups.post_n1 || groups.post_n2
+    ),
+    dev: normalize_letter_version(groups.dev_l, groups.dev_n),
+    local: parse_local_version(groups.local)
+  };
+  return parsed;
+}
+function stringify2(parsed) {
+  if (!parsed) {
+    return null;
+  }
+  const { epoch, release, pre, post, dev, local } = parsed;
+  const parts = [];
+  if (epoch !== 0) {
+    parts.push(`${epoch}!`);
+  }
+  parts.push(release.join("."));
+  if (pre) {
+    parts.push(pre.join(""));
+  }
+  if (post) {
+    parts.push("." + post.join(""));
+  }
+  if (dev) {
+    parts.push("." + dev.join(""));
+  }
+  if (local) {
+    parts.push(`+${local}`);
+  }
+  return parts.join("");
+}
+function normalize_letter_version(letterIn, numberIn) {
+  let letter = letterIn;
+  let number = numberIn;
+  if (letter) {
+    if (!number) {
+      number = 0;
+    }
+    letter = letter.toLowerCase();
+    if (letter === "alpha") {
+      letter = "a";
+    } else if (letter === "beta") {
+      letter = "b";
+    } else if (["c", "pre", "preview"].includes(letter)) {
+      letter = "rc";
+    } else if (["rev", "r"].includes(letter)) {
+      letter = "post";
+    }
+    return [letter, Number(number)];
+  }
+  if (!letter && number) {
+    letter = "post";
+    return [letter, Number(number)];
+  }
+  return null;
+}
+function parse_local_version(local) {
+  if (local) {
+    return local.split(/[._-]/).map(
+      (part) => Number.isNaN(Number(part)) ? part.toLowerCase() : Number(part)
+    );
+  }
+  return null;
+}
+function explain(version3) {
+  const parsed = parse3(version3);
+  if (!parsed) {
+    return parsed;
+  }
+  const { epoch, release, pre, post, dev, local } = parsed;
+  let base_version = "";
+  if (epoch !== 0) {
+    base_version += epoch + "!";
+  }
+  base_version += release.join(".");
+  const is_prerelease = Boolean(dev || pre);
+  const is_devrelease = Boolean(dev);
+  const is_postrelease = Boolean(post);
+  return {
+    epoch,
+    release,
+    pre,
+    post: post ? post[1] : post,
+    dev: dev ? dev[1] : dev,
+    local: local ? local.join(".") : local,
+    public: stringify2(parsed).split("+", 1)[0],
+    base_version,
+    is_prerelease,
+    is_devrelease,
+    is_postrelease
+  };
+}
+
+// node_modules/@renovatebot/pep440/lib/operator.js
+var operator_exports = {};
+__export(operator_exports, {
+  "!=": () => ne,
+  "<": () => lt,
+  "<=": () => le,
+  "==": () => eq,
+  "===": () => arbitrary,
+  ">": () => gt2,
+  ">=": () => ge,
+  compare: () => compare,
+  eq: () => eq,
+  ge: () => ge,
+  gt: () => gt2,
+  le: () => le,
+  lt: () => lt,
+  ne: () => ne,
+  rcompare: () => rcompare
+});
+function lt(version3, other) {
+  return compare(version3, other) < 0;
+}
+function le(version3, other) {
+  return compare(version3, other) <= 0;
+}
+function eq(version3, other) {
+  return compare(version3, other) === 0;
+}
+function ne(version3, other) {
+  return compare(version3, other) !== 0;
+}
+function ge(version3, other) {
+  return compare(version3, other) >= 0;
+}
+function gt2(version3, other) {
+  return compare(version3, other) > 0;
+}
+function arbitrary(version3, other) {
+  return version3.toLowerCase() === other.toLowerCase();
+}
+function compare(version3, other) {
+  const parsedVersion = parse3(version3);
+  const parsedOther = parse3(other);
+  const keyVersion = calculateKey(parsedVersion);
+  const keyOther = calculateKey(parsedOther);
+  return pyCompare(keyVersion, keyOther);
+}
+function rcompare(version3, other) {
+  return -compare(version3, other);
+}
+function pyCompare(elemIn, otherIn) {
+  let elem = elemIn;
+  let other = otherIn;
+  if (elem === other) {
+    return 0;
+  }
+  if (Array.isArray(elem) !== Array.isArray(other)) {
+    elem = Array.isArray(elem) ? elem : [elem];
+    other = Array.isArray(other) ? other : [other];
+  }
+  if (Array.isArray(elem)) {
+    const len = Math.min(elem.length, other.length);
+    for (let i = 0; i < len; i += 1) {
+      const res = pyCompare(elem[i], other[i]);
+      if (res !== 0) {
+        return res;
+      }
+    }
+    return elem.length - other.length;
+  }
+  if (elem === -Infinity || other === Infinity) {
+    return -1;
+  }
+  if (elem === Infinity || other === -Infinity) {
+    return 1;
+  }
+  return elem < other ? -1 : 1;
+}
+function calculateKey(input) {
+  const { epoch } = input;
+  let { release, pre, post, local, dev } = input;
+  release = release.concat();
+  release.reverse();
+  while (release.length && release[0] === 0) {
+    release.shift();
+  }
+  release.reverse();
+  if (!pre && !post && dev) pre = -Infinity;
+  else if (!pre) pre = Infinity;
+  if (!post) post = -Infinity;
+  if (!dev) dev = Infinity;
+  if (!local) {
+    local = -Infinity;
+  } else {
+    local = local.map(
+      (i) => Number.isNaN(Number(i)) ? [-Infinity, i] : [Number(i), ""]
+    );
+  }
+  return [epoch, release, pre, post, dev, local];
+}
+
+// node_modules/@renovatebot/pep440/lib/specifier.js
+var RANGE_PATTERN = [
+  "(?<operator>(===|~=|==|!=|<=|>=|<|>))",
+  "\\s*",
+  "(",
+  /*  */
+  "(?<version>(?:" + VERSION_PATTERN.replace(/\?<\w+>/g, "?:") + "))",
+  /*  */
+  "(?<prefix>\\.\\*)?",
+  /*  */
+  "|",
+  /*  */
+  "(?<legacy>[^,;\\s)]+)",
+  ")"
+].join("");
+var isEqualityOperator = (op) => ["==", "!=", "==="].includes(op);
+var rangeRegex = new RegExp("^" + RANGE_PATTERN + "$", "i");
+function parse4(ranges) {
+  if (!ranges.trim()) {
+    return [];
+  }
+  const specifiers = ranges.split(",").map((range3) => rangeRegex.exec(range3.trim()) || {}).map(({ groups }) => {
+    if (!groups) {
+      return null;
+    }
+    let { ...spec } = groups;
+    const { operator, version: version3, prefix: prefix2, legacy } = groups;
+    if (version3) {
+      spec = { ...spec, ...explain(version3) };
+      if (operator === "~=") {
+        if (spec.release.length < 2) {
+          return null;
+        }
+      }
+      if (!isEqualityOperator(operator) && spec.local) {
+        return null;
+      }
+      if (prefix2) {
+        if (!isEqualityOperator(operator) || spec.dev || spec.local) {
+          return null;
+        }
+      }
+    }
+    if (legacy && operator !== "===") {
+      return null;
+    }
+    return spec;
+  });
+  if (specifiers.filter(Boolean).length !== specifiers.length) {
+    return null;
+  }
+  return specifiers;
+}
+function filter2(versions, specifier, options = {}) {
+  const filtered = pick(versions, specifier, options);
+  if (filtered.length === 0 && options.prereleases === void 0) {
+    return pick(versions, specifier, { prereleases: true });
+  }
+  return filtered;
+}
+function maxSatisfying(versions, range3, options) {
+  const found = filter2(versions, range3, options).sort(compare);
+  return found.length === 0 ? null : found[found.length - 1];
+}
+function minSatisfying(versions, range3, options) {
+  const found = filter2(versions, range3, options).sort(compare);
+  return found.length === 0 ? null : found[0];
+}
+function pick(versions, specifier, options) {
+  const parsed = parse4(specifier);
+  if (!parsed) {
+    return [];
+  }
+  return versions.filter((version3) => {
+    const explained = explain(version3);
+    if (!parsed.length) {
+      return explained && !(explained.is_prerelease && !options.prereleases);
+    }
+    return parsed.reduce((pass, spec) => {
+      if (!pass) {
+        return false;
+      }
+      return contains({ ...spec, ...options }, { version: version3, explained });
+    }, true);
+  });
+}
+function satisfies3(version3, specifier, options = {}) {
+  const filtered = pick([version3], specifier, options);
+  return filtered.length === 1;
+}
+function arrayStartsWith(array, prefix2) {
+  if (prefix2.length > array.length) {
+    return false;
+  }
+  for (let i = 0; i < prefix2.length; i += 1) {
+    if (prefix2[i] !== array[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+function contains(specifier, input) {
+  const { explained } = input;
+  let { version: version3 } = input;
+  const { ...spec } = specifier;
+  if (spec.prereleases === void 0) {
+    spec.prereleases = spec.is_prerelease;
+  }
+  if (explained && explained.is_prerelease && !spec.prereleases) {
+    return false;
+  }
+  if (spec.operator === "~=") {
+    let compatiblePrefix = spec.release.slice(0, -1).concat("*").join(".");
+    if (spec.epoch) {
+      compatiblePrefix = spec.epoch + "!" + compatiblePrefix;
+    }
+    return satisfies3(version3, `>=${spec.version}, ==${compatiblePrefix}`, {
+      prereleases: spec.prereleases
+    });
+  }
+  if (spec.prefix) {
+    const isMatching = explained.epoch === spec.epoch && arrayStartsWith(explained.release, spec.release);
+    const isEquality = spec.operator !== "!=";
+    return isEquality ? isMatching : !isMatching;
+  }
+  if (explained) {
+    if (explained.local && spec.version) {
+      version3 = explained.public;
+      spec.version = explain(spec.version).public;
+    }
+  }
+  if (spec.operator === "<" || spec.operator === ">") {
+    if (eq(spec.release.join("."), explained.release.join("."))) {
+      return false;
+    }
+  }
+  const op = operator_exports[spec.operator];
+  return op(version3, spec.version || spec.legacy);
+}
+function validRange(specifier) {
+  return Boolean(parse4(specifier));
+}
+
+// src/version/resolve.ts
+var semver5 = __toESM(require_semver5(), 1);
+
+// src/download/checksum/known-version.ts
+var semver4 = __toESM(require_semver5(), 1);
+var VERSION_IN_CHECKSUM_KEY_PATTERN = /-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$/;
+function getLatestKnownVersion() {
+  const versions = /* @__PURE__ */ new Set();
+  for (const key of Object.keys(KNOWN_CHECKSUMS)) {
+    const version3 = key.match(VERSION_IN_CHECKSUM_KEY_PATTERN)?.[1];
+    if (version3 !== void 0) {
+      versions.add(version3);
+    }
+  }
+  const latestVersion = [...versions].sort(semver4.rcompare)[0];
+  if (!latestVersion) {
+    throw new Error("Could not determine latest known version from checksums.");
+  }
+  return latestVersion;
+}
+
+// src/version/specifier.ts
+function normalizeVersionSpecifier(specifier) {
+  const trimmedSpecifier = specifier.trim();
+  if (trimmedSpecifier.startsWith("==")) {
+    const pinnedVersion = trimmedSpecifier.slice(2).trim();
+    if (isExplicitVersion(pinnedVersion)) {
+      return pinnedVersion;
+    }
+  }
+  return trimmedSpecifier;
+}
+function parseVersionSpecifier(specifier) {
+  const raw = specifier.trim();
+  const normalized = normalizeVersionSpecifier(raw);
+  if (normalized === "latest") {
+    return {
+      kind: "latest",
+      normalized: "latest",
+      raw
+    };
+  }
+  if (isExplicitVersion(normalized)) {
+    return {
+      kind: "exact",
+      normalized,
+      raw
+    };
+  }
+  return {
+    isSimpleMinimumVersionSpecifier: raw.includes(">") && !raw.includes(","),
+    kind: "range",
+    normalized,
+    raw
+  };
+}
+
+// src/version/version-request-resolver.ts
+var path16 = __toESM(require("node:path"), 1);
+
+// src/version/file-parser.ts
+var import_node_fs8 = __toESM(require("node:fs"), 1);
+
+// src/version/requirements-file.ts
+function getUvVersionFromRequirementsText(fileContent) {
+  return getUvVersionFromAllDependencies(fileContent.split("\n"));
+}
+function getUvVersionFromParsedPyproject(pyproject) {
+  const dependencies = pyproject?.project?.dependencies || [];
+  const optionalDependencies = Object.values(
+    pyproject?.project?.["optional-dependencies"] || {}
+  ).flat();
+  const devDependencies = Object.values(
+    pyproject?.["dependency-groups"] || {}
+  ).flat().filter((item) => typeof item === "string");
+  return getUvVersionFromAllDependencies(
+    dependencies.concat(optionalDependencies, devDependencies)
+  );
+}
+function parsePyprojectContent(pyprojectContent) {
+  return parse2(pyprojectContent);
+}
+function getUvVersionFromAllDependencies(allDependencies) {
+  return allDependencies.map(getUvVersionFromDependency).find((version3) => version3 !== void 0);
+}
+function getUvVersionFromDependency(dependency) {
+  const dependencyWithoutMarker = dependency.split(";", 1)[0]?.trim();
+  return dependencyWithoutMarker?.match(/^uv\s*((?:[=<>~!]+\s*[^\s,]+\s*,?\s*)+)/)?.[1].replace(/\s/g, "");
+}
+
+// src/version/uv-lock-file.ts
+var import_node_fs7 = __toESM(require("node:fs"), 1);
+function getUvVersionFromUvLock(filePath) {
+  const fileContent = import_node_fs7.default.readFileSync(filePath, "utf-8");
+  return getUvVersionFromUvLockContent(fileContent);
+}
+function getUvVersionFromUvLockContent(fileContent) {
+  const parsed = parse2(fileContent);
+  const uvPackage = parsed.package?.find((pkg) => pkg.name === "uv");
+  return uvPackage?.version;
+}
+
+// src/version/file-parser.ts
+var VERSION_FILE_PARSERS = [
+  {
+    format: ".tool-versions",
+    parse: (filePath) => getUvVersionFromToolVersions(filePath),
+    supports: (filePath) => filePath.endsWith(".tool-versions")
+  },
+  {
+    format: "uv.toml",
+    parse: (filePath) => {
+      const fileContent = import_node_fs8.default.readFileSync(filePath, "utf-8");
+      return getConfigValueFromTomlContent(
+        filePath,
+        fileContent,
+        "required-version"
+      );
+    },
+    supports: (filePath) => filePath.endsWith("uv.toml")
+  },
+  {
+    format: "pyproject.toml",
+    parse: (filePath) => {
+      const fileContent = import_node_fs8.default.readFileSync(filePath, "utf-8");
+      const pyproject = parsePyprojectContent(fileContent);
+      const requiredVersion = pyproject.tool?.uv?.["required-version"];
+      if (requiredVersion !== void 0) {
+        return requiredVersion;
+      }
+      return getUvVersionFromParsedPyproject(pyproject);
+    },
+    supports: (filePath) => filePath.endsWith("pyproject.toml")
+  },
+  {
+    format: "uv.lock",
+    parse: (filePath) => getUvVersionFromUvLock(filePath),
+    supports: (filePath) => filePath.endsWith("uv.lock")
+  },
+  {
+    format: "requirements",
+    parse: (filePath) => {
+      const fileContent = import_node_fs8.default.readFileSync(filePath, "utf-8");
+      return getUvVersionFromRequirementsText(fileContent);
+    },
+    supports: (filePath) => filePath.endsWith(".txt")
+  }
+];
+function getParsedVersionFile(filePath) {
+  info2(`Trying to find version for uv in: ${filePath}`);
+  if (!import_node_fs8.default.existsSync(filePath)) {
+    info2(`Could not find file: ${filePath}`);
+    return void 0;
+  }
+  const parser = getVersionFileParser(filePath);
+  if (parser === void 0) {
+    return void 0;
+  }
+  try {
+    const specifier = parser.parse(filePath);
+    if (specifier === void 0) {
+      return void 0;
+    }
+    const normalizedSpecifier = normalizeVersionSpecifier(specifier);
+    info2(`Found version for uv in ${filePath}: ${normalizedSpecifier}`);
+    return {
+      format: parser.format,
+      specifier: normalizedSpecifier
+    };
+  } catch (error2) {
+    warning2(`Error while parsing ${filePath}: ${error2.message}`);
+    return void 0;
+  }
+}
+function getVersionFileParser(filePath) {
+  return VERSION_FILE_PARSERS.find((parser) => parser.supports(filePath));
+}
+
+// src/version/version-request-resolver.ts
+var VersionRequestContext = class {
+  version;
+  versionFile;
+  workingDirectory;
+  parsedFiles = /* @__PURE__ */ new Map();
+  constructor(version3, versionFile, workingDirectory) {
+    this.version = version3;
+    this.versionFile = versionFile;
+    this.workingDirectory = workingDirectory;
+  }
+  getVersionFile(filePath) {
+    const cachedResult = this.parsedFiles.get(filePath);
+    if (cachedResult !== void 0 || this.parsedFiles.has(filePath)) {
+      return cachedResult;
+    }
+    const result = getParsedVersionFile(filePath);
+    this.parsedFiles.set(filePath, result);
+    return result;
+  }
+  getWorkspaceCandidates() {
+    return [
+      {
+        source: "uv.toml",
+        sourcePath: path16.join(this.workingDirectory, "uv.toml")
+      },
+      {
+        source: "pyproject.toml",
+        sourcePath: path16.join(this.workingDirectory, "pyproject.toml")
+      }
+    ];
+  }
+};
+var ExplicitInputVersionResolver = class {
+  resolve(context3) {
+    if (context3.version === void 0) {
+      return void 0;
+    }
+    return {
+      source: "input",
+      specifier: normalizeVersionSpecifier(context3.version)
+    };
+  }
+};
+var VersionFileVersionResolver = class {
+  resolve(context3) {
+    if (context3.versionFile === void 0) {
+      return void 0;
+    }
+    const versionFile = context3.getVersionFile(context3.versionFile);
+    if (versionFile === void 0) {
+      throw new Error(
+        `Could not determine uv version from file: ${context3.versionFile}`
+      );
+    }
+    return {
+      format: versionFile.format,
+      source: "version-file",
+      sourcePath: context3.versionFile,
+      specifier: versionFile.specifier
+    };
+  }
+};
+var WorkspaceVersionResolver = class {
+  resolve(context3) {
+    for (const candidate of context3.getWorkspaceCandidates()) {
+      const versionFile = context3.getVersionFile(candidate.sourcePath);
+      if (versionFile === void 0) {
+        continue;
+      }
+      return {
+        format: versionFile.format,
+        source: candidate.source,
+        sourcePath: candidate.sourcePath,
+        specifier: versionFile.specifier
+      };
+    }
+    info2(
+      "Could not determine uv version from uv.toml or pyproject.toml. Falling back to latest."
+    );
+    return void 0;
+  }
+};
+var LatestVersionResolver = class {
+  resolve() {
+    return {
+      source: "default",
+      specifier: "latest"
+    };
+  }
+};
+var VERSION_REQUEST_RESOLVERS = [
+  new ExplicitInputVersionResolver(),
+  new VersionFileVersionResolver(),
+  new WorkspaceVersionResolver(),
+  new LatestVersionResolver()
+];
+function resolveVersionRequest(options) {
+  const context3 = new VersionRequestContext(
+    emptyToUndefined(options.version),
+    emptyToUndefined(options.versionFile),
+    options.workingDirectory
+  );
+  for (const resolver of VERSION_REQUEST_RESOLVERS) {
+    const request = resolver.resolve(context3);
+    if (request !== void 0) {
+      return request;
+    }
+  }
+  throw new Error("Could not resolve a requested uv version.");
+}
+function emptyToUndefined(value) {
+  return value === void 0 || value === "" ? void 0 : value;
+}
+
+// src/version/resolve.ts
+var ExactVersionResolver = class {
+  async resolve(context3) {
+    if (context3.parsedSpecifier.kind !== "exact") {
+      return void 0;
+    }
+    debug(
+      `Version ${context3.parsedSpecifier.normalized} is an explicit version.`
+    );
+    return context3.parsedSpecifier.normalized;
+  }
+};
+var LatestVersionResolver2 = class {
+  async resolve(context3) {
+    const shouldUseLatestVersion = context3.parsedSpecifier.kind === "latest" || context3.parsedSpecifier.kind === "range" && context3.parsedSpecifier.isSimpleMinimumVersionSpecifier && context3.resolutionStrategy === "highest";
+    if (!shouldUseLatestVersion) {
+      return void 0;
+    }
+    if (context3.parsedSpecifier.kind === "range" && context3.parsedSpecifier.isSimpleMinimumVersionSpecifier) {
+      info2("Found minimum version specifier, using latest version");
+    }
+    const latestVersion = await getFirstVersion(context3.source);
+    if (context3.parsedSpecifier.kind === "range" && context3.parsedSpecifier.isSimpleMinimumVersionSpecifier && !satisfies3(latestVersion, context3.parsedSpecifier.raw)) {
+      throw new Error(`No version found for ${context3.parsedSpecifier.raw}`);
+    }
+    return latestVersion;
+  }
+};
+var RangeVersionResolver = class {
+  async resolve(context3) {
+    if (context3.parsedSpecifier.kind !== "range") {
+      return void 0;
+    }
+    let resolvedVersion;
+    if (context3.resolutionStrategy === "highest" && context3.source.newestFirst) {
+      resolvedVersion = await findHighestSatisfyingVersion(
+        context3.parsedSpecifier.normalized,
+        context3.source
+      );
+    } else {
+      const availableVersions = await getAllVersions(context3.source);
+      debug(`Available versions: ${availableVersions}`);
+      resolvedVersion = context3.resolutionStrategy === "lowest" ? minSatisfying3(availableVersions, context3.parsedSpecifier.normalized) : maxSatisfying2(
+        availableVersions,
+        context3.parsedSpecifier.normalized
+      );
+    }
+    if (resolvedVersion === void 0) {
+      throw new Error(`No version found for ${context3.parsedSpecifier.raw}`);
+    }
+    return resolvedVersion;
+  }
+};
+var CONCRETE_VERSION_RESOLVERS = [
+  new ExactVersionResolver(),
+  new LatestVersionResolver2(),
+  new RangeVersionResolver()
+];
+async function resolveUvVersion(options, source) {
+  const request = resolveVersionRequest(options);
+  const resolutionStrategy = options.resolutionStrategy ?? "highest";
+  const version3 = await resolveVersion(
+    request.specifier,
+    source,
+    resolutionStrategy
+  );
+  return version3;
+}
+async function resolveVersion(versionInput, source, resolutionStrategy = "highest") {
+  debug(`Resolving version: ${versionInput}`);
+  if (versionInput.trim() === "latest-known") {
+    return getLatestKnownVersion();
+  }
+  const context3 = {
+    parsedSpecifier: parseVersionSpecifier(versionInput),
+    resolutionStrategy,
+    source
+  };
+  for (const resolver of CONCRETE_VERSION_RESOLVERS) {
+    const version3 = await resolver.resolve(context3);
+    if (version3 !== void 0) {
+      return version3;
+    }
+  }
+  throw new Error(`No version found for ${versionInput}`);
+}
+async function findHighestSatisfyingVersion(versionSpecifier, source) {
+  const semverRange = isPep440Specifier(versionSpecifier) ? null : semver5.validRange(versionSpecifier);
+  if (semverRange !== null) {
+    const semverMatch = await getFirstMatchingVersion(
+      (version3) => semver5.satisfies(version3, semverRange),
+      source
+    );
+    if (semverMatch !== void 0) {
+      debug(
+        `Found a version that satisfies the semver range: ${semverMatch}`
+      );
+      return semverMatch;
+    }
+  }
+  const pep440Match = await getFirstMatchingVersion(
+    (version3) => satisfies3(version3, versionSpecifier),
+    source
+  );
+  if (pep440Match !== void 0) {
+    debug(
+      `Found a version that satisfies the pep440 specifier: ${pep440Match}`
+    );
+  }
+  return pep440Match;
+}
+function isPep440Specifier(versionSpecifier) {
+  return validRange(versionSpecifier);
+}
+function maxSatisfying2(versions, version3) {
+  const maxSemver = isPep440Specifier(version3) ? "" : evaluateVersions(versions, version3);
+  if (maxSemver !== "") {
+    debug(`Found a version that satisfies the semver range: ${maxSemver}`);
+    return maxSemver;
+  }
+  const maxPep440 = maxSatisfying(versions, version3);
+  if (maxPep440 !== null) {
+    debug(
+      `Found a version that satisfies the pep440 specifier: ${maxPep440}`
+    );
+    return maxPep440;
+  }
+  return void 0;
+}
+function minSatisfying3(versions, version3) {
+  const minSemver = isPep440Specifier(version3) ? null : semver5.minSatisfying(versions, version3);
+  if (minSemver !== null) {
+    debug(`Found a version that satisfies the semver range: ${minSemver}`);
+    return minSemver;
+  }
+  const minPep440 = minSatisfying(versions, version3);
+  if (minPep440 !== null) {
+    debug(
+      `Found a version that satisfies the pep440 specifier: ${minPep440}`
+    );
+    return minPep440;
+  }
+  return void 0;
 }
 
 // src/setup-uv.ts
@@ -103574,13 +103565,16 @@ function detectEmptyWorkdir(inputs) {
   }
 }
 async function setupUv(inputs, platform2, arch3) {
-  const resolvedVersion = await resolveUvVersion({
-    manifestFile: inputs.manifestFile,
-    resolutionStrategy: inputs.resolutionStrategy,
-    version: inputs.version,
-    versionFile: inputs.versionFile,
-    workingDirectory: inputs.workingDirectory
-  });
+  const { manifestSource } = inputs;
+  const resolvedVersion = await resolveUvVersion(
+    {
+      resolutionStrategy: inputs.resolutionStrategy,
+      version: inputs.version,
+      versionFile: inputs.versionFile,
+      workingDirectory: inputs.workingDirectory
+    },
+    manifestSource
+  );
   let checksum = inputs.checksum;
   let toolCacheName = TOOL_CACHE_NAME;
   if (inputs.requireChecksums) {
@@ -103602,13 +103596,28 @@ async function setupUv(inputs, platform2, arch3) {
       version: toolCacheResult.version
     };
   }
+  const artifact = await getArtifact(
+    resolvedVersion,
+    arch3,
+    platform2,
+    manifestSource
+  );
+  if (artifact === void 0) {
+    const target = `version ${resolvedVersion}, arch ${arch3}, platform ${platform2}`;
+    throw new Error(
+      manifestSource.custom ? `manifest-file does not contain ${target}.` : `Could not find artifact for ${target} in ${manifestSource.url} .`
+    );
+  }
+  if (manifestSource.custom) {
+    checksum = checksum || artifact.checksum;
+  }
   const downloadResult = await downloadVersion(
     platform2,
     arch3,
     resolvedVersion,
+    artifact,
     checksum,
     inputs.githubToken,
-    inputs.manifestFile,
     inputs.downloadFromAstralMirror,
     toolCacheName
   );
