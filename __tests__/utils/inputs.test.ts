@@ -108,9 +108,43 @@ describe("loadInputs", () => {
     expect(inputs.pythonArch).toBe("");
     expect(inputs.exportPythonArch).toBe(false);
     expect(inputs.venvPath).toBe("/workspace/.venv");
-    expect(inputs.manifestFile).toBeUndefined();
     expect(inputs.requireChecksums).toBe(false);
     expect(inputs.resolutionStrategy).toBe("highest");
+  });
+
+  it.each([
+    [
+      "true",
+      {
+        custom: false,
+        fallbackUrl:
+          "https://raw.githubusercontent.com/astral-sh/versions/main/v1/uv.ndjson",
+        newestFirst: true,
+        url: "https://releases.astral.sh/github/versions/main/v1/uv.ndjson",
+      },
+    ],
+    [
+      "false",
+      {
+        custom: false,
+        newestFirst: true,
+        url: "https://raw.githubusercontent.com/astral-sh/versions/main/v1/uv.ndjson",
+      },
+    ],
+  ])("selects the official source when the mirror is %s", (mirror, source) => {
+    mockInputs["download-from-astral-mirror"] = mirror;
+    expect(loadInputs().manifestSource).toStrictEqual(source);
+  });
+
+  it("uses an explicit manifest source even with the mirror enabled", () => {
+    mockInputs["download-from-astral-mirror"] = "true";
+    mockInputs["manifest-file"] = "https://example.com/custom.ndjson";
+
+    expect(loadInputs().manifestSource).toStrictEqual({
+      custom: true,
+      newestFirst: false,
+      url: "https://example.com/custom.ndjson",
+    });
   });
 
   it("loads require-checksums", () => {

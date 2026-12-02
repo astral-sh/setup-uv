@@ -7,9 +7,10 @@ import {
 } from "./download/checksum/update-known-checksums";
 import {
   fetchManifest,
-  getLatestVersion,
+  getFirstVersion,
   type ManifestVersion,
 } from "./download/manifest";
+import { ASTRAL_MANIFEST } from "./utils/inputs";
 import * as log from "./utils/logging";
 
 async function run(): Promise<void> {
@@ -20,7 +21,7 @@ async function run(): Promise<void> {
     );
   }
 
-  const latestVersion = await getLatestVersion();
+  const latestVersion = await getFirstVersion(ASTRAL_MANIFEST);
   const latestKnownVersion = getLatestKnownVersion();
 
   if (semver.lte(latestVersion, latestKnownVersion)) {
@@ -30,7 +31,7 @@ async function run(): Promise<void> {
     return;
   }
 
-  const versions = await fetchManifest();
+  const versions = await fetchManifest(ASTRAL_MANIFEST);
   const checksumEntries = extractChecksumsFromManifest(versions);
   await updateChecksums(checksumFilePath, checksumEntries);
 

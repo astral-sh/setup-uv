@@ -20,7 +20,6 @@ export interface ParsedVersionFile {
 }
 
 export interface ResolveUvVersionOptions {
-  manifestFile?: string;
   resolutionStrategy?: ResolutionStrategy;
   version?: string;
   versionFile?: string;

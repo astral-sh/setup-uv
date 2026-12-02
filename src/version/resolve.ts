@@ -6,10 +6,9 @@ import { getLatestKnownVersion } from "../download/checksum/known-version";
 import {
   getAllVersions,
   getFirstMatchingVersion,
-  getLatestVersion,
+  getFirstVersion,
 } from "../download/manifest";
-import { VERSIONS_MANIFEST_URL } from "../utils/constants";
-import type { ResolutionStrategy } from "../utils/inputs";
+import type { ManifestSource, ResolutionStrategy } from "../utils/inputs";
 import * as log from "../utils/logging";
 import {
   type ParsedVersionSpecifier,
@@ -19,7 +18,7 @@ import type { ResolveUvVersionOptions } from "./types";
 import { resolveVersionRequest } from "./version-request-resolver";
 
 interface ConcreteVersionResolutionContext {
-  manifestUrl?: string;
+  source: ManifestSource;
   parsedSpecifier: ParsedVersionSpecifier;
   resolutionStrategy: ResolutionStrategy;
 }
@@ -66,7 +65,7 @@ class LatestVersionResolver implements ConcreteVersionResolver {
       log.info("Found minimum version specifier, using latest version");
     }
 
-    const latestVersion = await getLatestVersion(context.manifestUrl);
+    const latestVersion = await getFirstVersion(context.source);
 
     if (
       context.parsedSpecifier.kind === "range" &&
@@ -91,14 +90,14 @@ class RangeVersionResolver implements ConcreteVersionResolver {
     let resolvedVersion: string | undefined;
     if (
       context.resolutionStrategy === "highest" &&
-      (context.manifestUrl === undefined ||
-        context.manifestUrl === VERSIONS_MANIFEST_URL)
+      context.source.newestFirst
     ) {
       resolvedVersion = await findHighestSatisfyingVersion(
         context.parsedSpecifier.normalized,
+        context.source,
       );
     } else {
-      const availableVersions = await getAllVersions(context.manifestUrl);
+      const availableVersions = await getAllVersions(context.source);
       core.debug(`Available versions: ${availableVersions}`);
       resolvedVersion =
         context.resolutionStrategy === "lowest"
@@ -125,12 +124,13 @@ const CONCRETE_VERSION_RESOLVERS: ConcreteVersionResolver[] = [
 
 export async function resolveUvVersion(
   options: ResolveUvVersionOptions,
+  source: ManifestSource,
 ): Promise<string> {
   const request = resolveVersionRequest(options);
   const resolutionStrategy = options.resolutionStrategy ?? "highest";
   const version = await resolveVersion(
     request.specifier,
-    options.manifestFile,
+    source,
     resolutionStrategy,
   );
 
@@ -139,7 +139,7 @@ export async function resolveUvVersion(
 
 export async function resolveVersion(
   versionInput: string,
-  manifestUrl: string | undefined,
+  source: ManifestSource,
   resolutionStrategy: ResolutionStrategy = "highest",
 ): Promise<string> {
   core.debug(`Resolving version: ${versionInput}`);
@@ -149,9 +149,9 @@ export async function resolveVersion(
   }
 
   const context: ConcreteVersionResolutionContext = {
-    manifestUrl,
     parsedSpecifier: parseVersionSpecifier(versionInput),
     resolutionStrategy,
+    source,
   };
 
   for (const resolver of CONCRETE_VERSION_RESOLVERS) {
@@ -166,15 +166,16 @@ export async function resolveVersion(
 
 async function findHighestSatisfyingVersion(
   versionSpecifier: string,
+  source: ManifestSource,
 ): Promise<string | undefined> {
-  // This fast path assumes uv releases are semver-monotonic: newer manifest
-  // entries always have higher versions, with no lower-version backports.
+  // The built-in manifest sources list uv releases in descending order.
   const semverRange = isPep440Specifier(versionSpecifier)
     ? null
     : semver.validRange(versionSpecifier);
   if (semverRange !== null) {
-    const semverMatch = await getFirstMatchingVersion((version) =>
-      semver.satisfies(version, semverRange),
+    const semverMatch = await getFirstMatchingVersion(
+      (version) => semver.satisfies(version, semverRange),
+      source,
     );
     if (semverMatch !== undefined) {
       core.debug(
@@ -184,8 +185,9 @@ async function findHighestSatisfyingVersion(
     }
   }
 
-  const pep440Match = await getFirstMatchingVersion((version) =>
-    pep440.satisfies(version, versionSpecifier),
+  const pep440Match = await getFirstMatchingVersion(
+    (version) => pep440.satisfies(version, versionSpecifier),
+    source,
   );
   if (pep440Match !== undefined) {
     core.debug(

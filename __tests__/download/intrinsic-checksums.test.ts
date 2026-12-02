@@ -79,7 +79,8 @@ test("enforces intrinsic checksums on downloads and tool-cache hits", async () =
     await expect(install(version, true, "0".repeat(64))).rejects.toMatchObject({
       stdout: expect.stringContaining("did not match"),
     });
-    // The custom manifest also offers these bytes under a known release version.
+    // The custom manifest checksum wins unless intrinsic checksums are required.
+    await install("0.9.26", false);
     await expect(install("0.9.26", true)).rejects.toMatchObject({
       stdout: expect.stringContaining("did not match"),
     });
