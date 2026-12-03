@@ -75,6 +75,40 @@ The `archive_format` field is currently ignored.
 > When you use a custom manifest file and do not set the `version` input, setup-uv installs the
 > latest version from that custom manifest.
 
+### Authentication
+
+For a private manifest or archive, either store an encrypted `.netrc` in the repository and
+decrypt it before running setup-uv, or use a GitHub Actions secret to write the file during the
+workflow. Do not commit an unencrypted credentials file or put credentials in a URL.
+
+setup-uv uses the first applicable location:
+
+1. The path in the `NETRC` environment variable, if set. This overrides both default locations.
+2. An existing `.netrc` in `working-directory`, which defaults to the GitHub workspace.
+   Parent directories are not searched.
+3. An existing `.netrc` in the runner's home directory (`~/.netrc`).
+
+```netrc
+machine artifacts.example.com
+  login ci-user
+  password YOUR_TOKEN
+```
+
+Add a `machine` entry for each host that requires authentication. For `.netrc` credentials,
+setup-uv and uv both use HTTP Basic authentication, not Bearer authentication. You can put
+a token in `password` if the server accepts it as a Basic password.
+
+setup-uv sends `.netrc` credentials only over HTTPS. This is enforced even for redirects.
+It does not forward these credentials to a different host on redirect.
+
+- `default` supplies fallback credentials when no `machine` entry matches. A matching entry
+  takes priority. Omit `default` to limit credentials to named hosts: otherwise, setup-uv can
+  send the fallback credentials to any HTTPS host listed in the custom manifest.
+- `macdef` starts a named block of FTP commands. setup-uv skips the block through the next
+  blank line and does not execute its commands.
+
+This does not change authentication for the built-in manifest or its archives.
+
 ## Add problem matchers
 
 This action automatically adds

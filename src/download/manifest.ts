@@ -1,9 +1,10 @@
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import * as core from "@actions/core";
-import { fetch } from "../utils/fetch";
+import { fetch, HttpsRequiredError } from "../utils/fetch";
 import type { ManifestSource } from "../utils/inputs";
 import * as log from "../utils/logging";
+import { netrcAuthorization } from "../utils/netrc";
 import { selectDefaultVariant } from "./variant-selection";
 
 export interface ManifestArtifact {
@@ -154,8 +155,14 @@ export function clearManifestCache(): void {
 }
 
 async function fetchManifestResponse(source: ManifestSource) {
+  const requireHttps = source.netrcFile !== undefined;
   try {
-    return await fetchManifestResponseFromUrl(source.url);
+    const authHeader = await netrcAuthorization(source.url, source.netrcFile);
+    return await fetchManifestResponseFromUrl(
+      source.url,
+      requireHttps,
+      authHeader,
+    );
   } catch (error) {
     if (source.fallbackUrl === undefined) {
       throw error;
@@ -163,38 +170,48 @@ async function fetchManifestResponse(source: ManifestSource) {
     log.info(
       `Failed to fetch manifest from ${source.url}, falling back to ${source.fallbackUrl}: ${(error as Error).message}`,
     );
-    return await fetchManifestResponseFromUrl(source.fallbackUrl);
+    return await fetchManifestResponseFromUrl(source.fallbackUrl, requireHttps);
   }
 }
 
-async function fetchManifestResponseFromUrl(manifestUrl: string) {
-  let response: Awaited<ReturnType<typeof fetch>> | undefined;
+async function fetchManifestResponseFromUrl(
+  manifestUrl: string,
+  requireHttps: boolean,
+  authHeader?: string,
+) {
+  log.info(`Fetching manifest data from ${manifestUrl} ...`);
   for (let attempt = 1; attempt <= MANIFEST_FETCH_ATTEMPTS; attempt++) {
-    log.info(`Fetching manifest data from ${manifestUrl} ...`);
+    let response: Awaited<ReturnType<typeof fetch>>;
     try {
-      response = await fetch(manifestUrl, {});
-      break;
+      response = await fetch(manifestUrl, {
+        headers: authHeader ? { authorization: authHeader } : undefined,
+        httpsOnly: requireHttps,
+      });
     } catch (error) {
+      if (error instanceof HttpsRequiredError) {
+        throw new Error(
+          "Manifest URLs and redirects must use HTTPS when a .netrc file is selected.",
+          { cause: error },
+        );
+      }
       if (attempt >= MANIFEST_FETCH_ATTEMPTS) {
         throw error;
       }
       const delayMs = 1_000 * 2 ** (attempt - 1);
       log.info(`Manifest fetch failed; retrying in ${delayMs}ms ...`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
+      continue;
     }
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch manifest data: ${response.status} ${response.statusText}`,
+      );
+    }
+    return response;
   }
 
-  if (response === undefined) {
-    throw new Error("Manifest fetch attempts exhausted.");
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch manifest data: ${response.status} ${response.statusText}`,
-    );
-  }
-
-  return response;
+  throw new Error("Manifest fetch attempts exhausted.");
 }
 
 async function findManifestVersion(

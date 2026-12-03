@@ -30132,7 +30132,7 @@ var Pattern = class _Pattern {
   static {
     __name(this, "Pattern");
   }
-  constructor(patternOrNegate, isImplicitPattern = false, segments, homedir2) {
+  constructor(patternOrNegate, isImplicitPattern = false, segments, homedir3) {
     this.negate = false;
     let pattern;
     if (typeof patternOrNegate === "string") {
@@ -30151,7 +30151,7 @@ var Pattern = class _Pattern {
       this.negate = !this.negate;
       pattern = pattern.substr(1).trim();
     }
-    pattern = _Pattern.fixupPattern(pattern, homedir2);
+    pattern = _Pattern.fixupPattern(pattern, homedir3);
     this.segments = new Path(pattern).segments;
     this.trailingSeparator = normalizeSeparators2(pattern).endsWith(path6.sep);
     pattern = safeTrimTrailingSeparator(pattern);
@@ -30207,7 +30207,7 @@ var Pattern = class _Pattern {
   /**
    * Normalizes slashes and ensures absolute root
    */
-  static fixupPattern(pattern, homedir2) {
+  static fixupPattern(pattern, homedir3) {
     (0, import_assert4.default)(pattern, "pattern cannot be empty");
     const literalSegments = new Path(pattern).segments.map((x) => _Pattern.getLiteral(x));
     (0, import_assert4.default)(literalSegments.every((x, i) => (x !== "." || i === 0) && x !== ".."), `Invalid pattern '${pattern}'. Relative pathing '.' and '..' is not allowed.`);
@@ -30216,10 +30216,10 @@ var Pattern = class _Pattern {
     if (pattern === "." || pattern.startsWith(`.${path6.sep}`)) {
       pattern = _Pattern.globEscape(process.cwd()) + pattern.substr(1);
     } else if (pattern === "~" || pattern.startsWith(`~${path6.sep}`)) {
-      homedir2 = homedir2 || os5.homedir();
-      (0, import_assert4.default)(homedir2, "Unable to determine HOME directory");
-      (0, import_assert4.default)(hasAbsoluteRoot(homedir2), `Expected HOME directory to be a rooted path. Actual '${homedir2}'`);
-      pattern = _Pattern.globEscape(homedir2) + pattern.substr(1);
+      homedir3 = homedir3 || os5.homedir();
+      (0, import_assert4.default)(homedir3, "Unable to determine HOME directory");
+      (0, import_assert4.default)(hasAbsoluteRoot(homedir3), `Expected HOME directory to be a rooted path. Actual '${homedir3}'`);
+      pattern = _Pattern.globEscape(homedir3) + pattern.substr(1);
     } else if (IS_WINDOWS6 && (pattern.match(/^[A-Z]:$/i) || pattern.match(/^[A-Z]:[^\\]/i))) {
       let root = ensureAbsoluteRoot("C:\\dummy-root", pattern.substr(0, 2));
       if (pattern.length > 2 && !root.endsWith("\\")) {
@@ -65486,6 +65486,7 @@ var STATE_UV_VERSION = "uv-version";
 
 // src/utils/inputs.ts
 var import_node_fs4 = __toESM(require("node:fs"), 1);
+var import_node_os3 = require("node:os");
 var import_node_path = __toESM(require("node:path"), 1);
 
 // src/version/tool-versions-file.ts
@@ -66275,7 +66276,10 @@ function loadInputs() {
   const pythonDir = getUvPythonDir();
   const githubToken = getInput("github-token");
   const downloadFromAstralMirror = getInput("download-from-astral-mirror") === "true";
-  const manifestSource = getManifestSource(downloadFromAstralMirror);
+  const manifestSource = getManifestSource(
+    downloadFromAstralMirror,
+    workingDirectory
+  );
   const addProblemMatchers = getInput("add-problem-matchers") === "true";
   const quiet2 = getInput("quiet") === "true";
   const resolutionStrategy = getResolutionStrategy();
@@ -66541,14 +66545,31 @@ function resolveRelativePath(workingDirectory, inputPath) {
   return hasNegation ? `!${resolvedPath}` : resolvedPath;
 }
 __name(resolveRelativePath, "resolveRelativePath");
-function getManifestSource(useAstralMirror) {
+function getManifestSource(useAstralMirror, workingDirectory) {
   const manifestFile = getInput("manifest-file");
   if (manifestFile !== "") {
-    return { custom: true, newestFirst: false, url: manifestFile };
+    return {
+      custom: true,
+      netrcFile: getNetrcFile(workingDirectory),
+      newestFirst: false,
+      url: manifestFile
+    };
   }
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
 }
 __name(getManifestSource, "getManifestSource");
+function getNetrcFile(workingDirectory) {
+  if (process.env.NETRC) {
+    return process.env.NETRC;
+  }
+  const workingDirectoryFile = import_node_path.default.resolve(workingDirectory, ".netrc");
+  if (import_node_fs4.default.existsSync(workingDirectoryFile)) {
+    return workingDirectoryFile;
+  }
+  const homeFile = import_node_path.default.join((0, import_node_os3.homedir)(), ".netrc");
+  return import_node_fs4.default.existsSync(homeFile) ? homeFile : void 0;
+}
+__name(getNetrcFile, "getNetrcFile");
 function getResolutionStrategy() {
   const resolutionStrategyInput = getInput("resolution-strategy");
   if (resolutionStrategyInput === "lowest") {

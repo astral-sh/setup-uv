@@ -10,14 +10,22 @@ import type { ManifestSource } from "../../src/utils/inputs";
 
 // biome-ignore lint/suspicious/noExplicitAny: Mock requires flexible typing in tests.
 const mockFetch = jest.fn<any>();
+const mockNetrcAuthorization =
+  jest.fn<(url: string, file?: string) => Promise<string | undefined>>();
+class HttpsRequiredError extends Error {}
 
 jest.unstable_mockModule("@actions/core", () => ({
   debug: jest.fn(),
   info: jest.fn(),
+  setSecret: jest.fn(),
 }));
 
 jest.unstable_mockModule("../../src/utils/fetch", () => ({
   fetch: mockFetch,
+  HttpsRequiredError,
+}));
+jest.unstable_mockModule("../../src/utils/netrc", () => ({
+  netrcAuthorization: mockNetrcAuthorization,
 }));
 
 const { ASTRAL_MANIFEST } = await import("../../src/utils/inputs");
@@ -92,6 +100,7 @@ describe("manifest", () => {
   beforeEach(() => {
     clearManifestCache();
     mockFetch.mockReset();
+    mockNetrcAuthorization.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -99,6 +108,47 @@ describe("manifest", () => {
   });
 
   describe("fetchManifest", () => {
+    it.each([undefined, ".netrc"])(
+      "requires HTTPS only when a .netrc file is selected (%s)",
+      async (netrcFile) => {
+        mockFetch.mockResolvedValue(
+          createMockResponse(true, 200, "OK", sampleManifestResponse),
+        );
+
+        await expect(
+          fetchManifest({ ...customManifest, netrcFile }),
+        ).resolves.toHaveLength(2);
+        expect(mockFetch).toHaveBeenCalledWith(customManifest.url, {
+          headers: undefined,
+          httpsOnly: netrcFile !== undefined,
+        });
+      },
+    );
+
+    it("reports an HTTPS policy rejection without retrying", async () => {
+      mockFetch.mockRejectedValue(new HttpsRequiredError());
+      await expect(
+        fetchManifest({ ...customManifest, netrcFile: ".netrc" }),
+      ).rejects.toThrow("Manifest URLs and redirects must use HTTPS");
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("passes the manifest's authorization to fetch", async () => {
+      const authHeader = "Basic dGVzdDp0ZXN0";
+      mockNetrcAuthorization.mockResolvedValue(authHeader);
+      mockFetch.mockResolvedValue(
+        createMockResponse(true, 200, "OK", sampleManifestResponse),
+      );
+
+      await expect(
+        fetchManifest({ ...customManifest, netrcFile: ".netrc" }),
+      ).resolves.toHaveLength(2);
+      expect(mockFetch).toHaveBeenCalledWith(customManifest.url, {
+        headers: { authorization: authHeader },
+        httpsOnly: true,
+      });
+    });
+
     it("fetches and parses manifest data", async () => {
       mockFetch.mockResolvedValue(
         createMockResponse(true, 200, "OK", sampleManifestResponse),
