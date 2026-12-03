@@ -14,6 +14,7 @@ const mockWarning = jest.fn();
 jest.unstable_mockModule("@actions/core", () => ({
   debug: jest.fn(),
   info: mockInfo,
+  setSecret: jest.fn(),
   warning: mockWarning,
 }));
 

@@ -44120,7 +44120,7 @@ var require_snapshot_utils = __commonJS({
 var require_snapshot_recorder = __commonJS({
   "node_modules/undici/lib/mock/snapshot-recorder.js"(exports2, module2) {
     "use strict";
-    var { writeFile: writeFile2, readFile, mkdir: mkdir2 } = require("node:fs/promises");
+    var { writeFile: writeFile2, readFile: readFile2, mkdir: mkdir2 } = require("node:fs/promises");
     var { dirname: dirname7, resolve: resolve3 } = require("node:path");
     var { setTimeout: setTimeout3, clearTimeout: clearTimeout2 } = require("node:timers");
     var { InvalidArgumentError, UndiciError } = require_errors2();
@@ -44337,7 +44337,7 @@ var require_snapshot_recorder = __commonJS({
           throw new InvalidArgumentError("Snapshot path is required");
         }
         try {
-          const data = await readFile(resolve3(path18), "utf8");
+          const data = await readFile2(resolve3(path18), "utf8");
           const parsed = JSON.parse(data);
           if (Array.isArray(parsed)) {
             this.#snapshots.clear();
@@ -94128,7 +94128,7 @@ var Path2 = class {
 // node_modules/@actions/glob/lib/internal-pattern.js
 var IS_WINDOWS12 = process.platform === "win32";
 var Pattern2 = class _Pattern {
-  constructor(patternOrNegate, isImplicitPattern = false, segments, homedir2) {
+  constructor(patternOrNegate, isImplicitPattern = false, segments, homedir3) {
     this.negate = false;
     let pattern;
     if (typeof patternOrNegate === "string") {
@@ -94147,7 +94147,7 @@ var Pattern2 = class _Pattern {
       this.negate = !this.negate;
       pattern = pattern.substr(1).trim();
     }
-    pattern = _Pattern.fixupPattern(pattern, homedir2);
+    pattern = _Pattern.fixupPattern(pattern, homedir3);
     this.segments = new Path2(pattern).segments;
     this.trailingSeparator = normalizeSeparators3(pattern).endsWith(path11.sep);
     pattern = safeTrimTrailingSeparator2(pattern);
@@ -94203,7 +94203,7 @@ var Pattern2 = class _Pattern {
   /**
    * Normalizes slashes and ensures absolute root
    */
-  static fixupPattern(pattern, homedir2) {
+  static fixupPattern(pattern, homedir3) {
     (0, import_assert4.default)(pattern, "pattern cannot be empty");
     const literalSegments = new Path2(pattern).segments.map((x) => _Pattern.getLiteral(x));
     (0, import_assert4.default)(literalSegments.every((x, i) => (x !== "." || i === 0) && x !== ".."), `Invalid pattern '${pattern}'. Relative pathing '.' and '..' is not allowed.`);
@@ -94212,10 +94212,10 @@ var Pattern2 = class _Pattern {
     if (pattern === "." || pattern.startsWith(`.${path11.sep}`)) {
       pattern = _Pattern.globEscape(process.cwd()) + pattern.substr(1);
     } else if (pattern === "~" || pattern.startsWith(`~${path11.sep}`)) {
-      homedir2 = homedir2 || os7.homedir();
-      (0, import_assert4.default)(homedir2, "Unable to determine HOME directory");
-      (0, import_assert4.default)(hasAbsoluteRoot2(homedir2), `Expected HOME directory to be a rooted path. Actual '${homedir2}'`);
-      pattern = _Pattern.globEscape(homedir2) + pattern.substr(1);
+      homedir3 = homedir3 || os7.homedir();
+      (0, import_assert4.default)(homedir3, "Unable to determine HOME directory");
+      (0, import_assert4.default)(hasAbsoluteRoot2(homedir3), `Expected HOME directory to be a rooted path. Actual '${homedir3}'`);
+      pattern = _Pattern.globEscape(homedir3) + pattern.substr(1);
     } else if (IS_WINDOWS12 && (pattern.match(/^[A-Z]:$/i) || pattern.match(/^[A-Z]:[^\\]/i))) {
       let root = ensureAbsoluteRoot2("C:\\dummy-root", pattern.substr(0, 2));
       if (pattern.length > 2 && !root.endsWith("\\")) {
@@ -95321,6 +95321,103 @@ var STATE_UV_PATH = "uv-path";
 var STATE_UV_VERSION = "uv-version";
 var GITHUB_RELEASES_PREFIX = "https://github.com/astral-sh/uv/releases/download/";
 var ASTRAL_MIRROR_PREFIX = "https://releases.astral.sh/github/uv/releases/download/";
+
+// src/utils/netrc.ts
+var import_promises2 = require("node:fs/promises");
+async function netrcAuthorization(url2, file) {
+  if (!file) {
+    return void 0;
+  }
+  const { hostname, origin, protocol } = new URL(url2);
+  if (protocol !== "https:") {
+    warning2(
+      `Skipping .netrc authentication for ${hostname}: only HTTPS is allowed.`
+    );
+    return void 0;
+  }
+  let contents;
+  try {
+    contents = await (0, import_promises2.readFile)(file, "utf8");
+  } catch (error2) {
+    if (error2.code === "ENOENT") {
+      return void 0;
+    }
+    throw new Error(
+      "Could not read the .netrc file. Check NETRC and file permissions."
+    );
+  }
+  const token = /\s*("(?:\\[\s\S]|[^"\\])*"|(?:\\[\s\S]|[^\s"\\])+)/y;
+  const comment = /\s*#[^\n]*/y;
+  let offset = 0;
+  function nextToken(skipComments = false) {
+    if (skipComments) {
+      comment.lastIndex = offset;
+      while (comment.test(contents)) {
+        offset = comment.lastIndex;
+      }
+    }
+    token.lastIndex = offset;
+    const match4 = token.exec(contents);
+    if (match4 === null) {
+      if (contents.slice(offset).trim() !== "") {
+        throw new Error("Invalid .netrc file.");
+      }
+      return void 0;
+    }
+    offset = token.lastIndex;
+    return match4[1];
+  }
+  function value() {
+    const raw = nextToken();
+    if (raw === void 0) {
+      throw new Error("Invalid .netrc file.");
+    }
+    return (raw.startsWith('"') ? raw.slice(1, -1) : raw).replace(
+      /\\([\s\S])/g,
+      "$1"
+    );
+  }
+  let machineCredentials;
+  let defaultCredentials;
+  let entry;
+  for (let field = nextToken(true); field !== void 0; field = nextToken(true)) {
+    if (field === "machine") {
+      entry = value().toLowerCase() === hostname ? {} : void 0;
+      if (entry) {
+        machineCredentials = entry;
+      }
+    } else if (field === "default") {
+      entry = {};
+      defaultCredentials = entry;
+    } else if (field === "macdef") {
+      value();
+      const end = /\n[\t \r]*\n/g;
+      end.lastIndex = offset;
+      offset = end.exec(contents) === null ? contents.length : end.lastIndex;
+      entry = void 0;
+    } else if (field === "login" || field === "user" || field === "password" || field === "account") {
+      const credential = value();
+      if (entry && field !== "account") {
+        entry[field === "user" ? "login" : field] = credential;
+      }
+    } else {
+      throw new Error("Invalid .netrc file.");
+    }
+  }
+  const credentials = machineCredentials ?? defaultCredentials;
+  if (credentials?.login && credentials.password !== void 0) {
+    const encoded = Buffer.from(
+      `${credentials.login}:${credentials.password}`
+    ).toString("base64");
+    if (credentials.password) {
+      setSecret(credentials.password);
+    }
+    setSecret(encoded);
+    debug2(`Found .netrc credentials for ${origin}.`);
+    return `Basic ${encoded}`;
+  }
+  return void 0;
+}
 
 // src/download/checksum/checksum.ts
 var crypto6 = __toESM(require("node:crypto"), 1);
@@ -101128,10 +101225,11 @@ function tryGetFromToolCache(arch3, version3, toolCacheName = TOOL_CACHE_NAME) {
   const installedPath = find(toolCacheName, resolvedVersion, arch3);
   return { installedPath, version: resolvedVersion };
 }
-async function downloadVersion(platform2, arch3, version3, artifact, checksum, githubToken, downloadFromAstralMirror = true, toolCacheName = TOOL_CACHE_NAME) {
+async function downloadVersion(platform2, arch3, version3, artifact, checksum, githubToken, downloadFromAstralMirror = true, toolCacheName = TOOL_CACHE_NAME, netrcFile) {
   const manifestChecksum = artifact.checksum;
   const mirrorUrl = downloadFromAstralMirror ? rewriteToMirror(artifact.downloadUrl) : void 0;
   const downloadUrl = mirrorUrl ?? artifact.downloadUrl;
+  const resolveAuthorization = async (url2) => (url2 === artifact.downloadUrl ? await netrcAuthorization(url2, netrcFile) : void 0) ?? githubTokenForUrl(url2, githubToken);
   try {
     return await downloadArtifact(
       downloadUrl,
@@ -101141,7 +101239,7 @@ async function downloadVersion(platform2, arch3, version3, artifact, checksum, g
       version3,
       checksum,
       manifestChecksum,
-      githubTokenForUrl(downloadUrl, githubToken),
+      await resolveAuthorization(downloadUrl),
       toolCacheName
     );
   } catch (err) {
@@ -101159,7 +101257,7 @@ async function downloadVersion(platform2, arch3, version3, artifact, checksum, g
       version3,
       checksum,
       manifestChecksum,
-      githubTokenForUrl(artifact.downloadUrl, githubToken),
+      await resolveAuthorization(artifact.downloadUrl),
       toolCacheName
     );
   }
@@ -101177,12 +101275,12 @@ function githubTokenForUrl(downloadUrl, githubToken) {
     return void 0;
   }
 }
-async function downloadArtifact(downloadUrl, artifactName, platform2, arch3, version3, checksum, manifestChecksum, githubToken, toolCacheName) {
+async function downloadArtifact(downloadUrl, artifactName, platform2, arch3, version3, checksum, manifestChecksum, authorization, toolCacheName) {
   info2(`Downloading uv from "${downloadUrl}" ...`);
   const downloadPath = await downloadTool(
     downloadUrl,
     void 0,
-    githubToken
+    authorization
   );
   await validateChecksum(
     checksum,
@@ -101222,15 +101320,37 @@ var import_node_stream5 = require("node:stream");
 
 // src/utils/fetch.ts
 var import_undici2 = __toESM(require_undici2(), 1);
-var fetch = async (url2, opts) => {
+var HttpsRequiredError = class extends Error {
+  constructor() {
+    super("The request URL and all redirects must use HTTPS.");
+  }
+};
+var fetch = async (url2, {
+  dispatcher = new import_undici2.EnvHttpProxyAgent(),
+  httpsOnly = false,
+  ...opts
+}) => {
   const timeoutSignal = AbortSignal.timeout(5e3);
   const existingSignal = opts.signal;
   const mergedSignal = existingSignal ? AbortSignal.any([timeoutSignal, existingSignal]) : timeoutSignal;
-  return await (0, import_undici2.fetch)(url2, {
-    dispatcher: new import_undici2.EnvHttpProxyAgent(),
-    ...opts,
-    signal: mergedSignal
-  });
+  const guardedDispatcher = httpsOnly ? dispatcher.compose((dispatch) => (request, handler) => {
+    if (!request.origin || new URL(request.origin).protocol !== "https:") {
+      throw new HttpsRequiredError();
+    }
+    return dispatch(request, handler);
+  }) : dispatcher;
+  try {
+    return await (0, import_undici2.fetch)(url2, {
+      ...opts,
+      dispatcher: guardedDispatcher,
+      signal: mergedSignal
+    });
+  } catch (error2) {
+    if (error2 instanceof Error && error2.cause instanceof HttpsRequiredError) {
+      throw error2.cause;
+    }
+    throw error2;
+  }
 };
 
 // src/download/variant-selection.ts
@@ -101341,8 +101461,14 @@ async function getArtifact(version3, arch3, platform2, source) {
   };
 }
 async function fetchManifestResponse(source) {
+  const requireHttps = source.netrcFile !== void 0;
   try {
-    return await fetchManifestResponseFromUrl(source.url);
+    const authHeader = await netrcAuthorization(source.url, source.netrcFile);
+    return await fetchManifestResponseFromUrl(
+      source.url,
+      requireHttps,
+      authHeader
+    );
   } catch (error2) {
     if (source.fallbackUrl === void 0) {
       throw error2;
@@ -101350,34 +101476,41 @@ async function fetchManifestResponse(source) {
     info2(
       `Failed to fetch manifest from ${source.url}, falling back to ${source.fallbackUrl}: ${error2.message}`
     );
-    return await fetchManifestResponseFromUrl(source.fallbackUrl);
+    return await fetchManifestResponseFromUrl(source.fallbackUrl, requireHttps);
   }
 }
-async function fetchManifestResponseFromUrl(manifestUrl) {
-  let response;
+async function fetchManifestResponseFromUrl(manifestUrl, requireHttps, authHeader) {
+  info2(`Fetching manifest data from ${manifestUrl} ...`);
   for (let attempt = 1; attempt <= MANIFEST_FETCH_ATTEMPTS; attempt++) {
-    info2(`Fetching manifest data from ${manifestUrl} ...`);
+    let response;
     try {
-      response = await fetch(manifestUrl, {});
-      break;
+      response = await fetch(manifestUrl, {
+        headers: authHeader ? { authorization: authHeader } : void 0,
+        httpsOnly: requireHttps
+      });
     } catch (error2) {
+      if (error2 instanceof HttpsRequiredError) {
+        throw new Error(
+          "Manifest URLs and redirects must use HTTPS when a .netrc file is selected.",
+          { cause: error2 }
+        );
+      }
       if (attempt >= MANIFEST_FETCH_ATTEMPTS) {
         throw error2;
       }
       const delayMs = 1e3 * 2 ** (attempt - 1);
       info2(`Manifest fetch failed; retrying in ${delayMs}ms ...`);
       await new Promise((resolve3) => setTimeout(resolve3, delayMs));
+      continue;
     }
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch manifest data: ${response.status} ${response.statusText}`
+      );
+    }
+    return response;
   }
-  if (response === void 0) {
-    throw new Error("Manifest fetch attempts exhausted.");
-  }
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch manifest data: ${response.status} ${response.statusText}`
-    );
-  }
-  return response;
+  throw new Error("Manifest fetch attempts exhausted.");
 }
 async function findManifestVersion(source, predicate) {
   if (!source.newestFirst) {
@@ -101478,6 +101611,7 @@ function isRecord(value) {
 
 // src/utils/inputs.ts
 var import_node_fs6 = __toESM(require("node:fs"), 1);
+var import_node_os4 = require("node:os");
 var import_node_path2 = __toESM(require("node:path"), 1);
 
 // src/version/tool-versions-file.ts
@@ -102260,7 +102394,10 @@ function loadInputs() {
   const pythonDir = getUvPythonDir();
   const githubToken = getInput("github-token");
   const downloadFromAstralMirror = getInput("download-from-astral-mirror") === "true";
-  const manifestSource = getManifestSource(downloadFromAstralMirror);
+  const manifestSource = getManifestSource(
+    downloadFromAstralMirror,
+    workingDirectory
+  );
   const addProblemMatchers = getInput("add-problem-matchers") === "true";
   const quiet2 = getInput("quiet") === "true";
   const resolutionStrategy = getResolutionStrategy();
@@ -102511,12 +102648,28 @@ function resolveRelativePath(workingDirectory, inputPath) {
   );
   return hasNegation ? `!${resolvedPath}` : resolvedPath;
 }
-function getManifestSource(useAstralMirror) {
+function getManifestSource(useAstralMirror, workingDirectory) {
   const manifestFile = getInput("manifest-file");
   if (manifestFile !== "") {
-    return { custom: true, newestFirst: false, url: manifestFile };
+    return {
+      custom: true,
+      netrcFile: getNetrcFile(workingDirectory),
+      newestFirst: false,
+      url: manifestFile
+    };
   }
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
+}
+function getNetrcFile(workingDirectory) {
+  if (process.env.NETRC) {
+    return process.env.NETRC;
+  }
+  const workingDirectoryFile = import_node_path2.default.resolve(workingDirectory, ".netrc");
+  if (import_node_fs6.default.existsSync(workingDirectoryFile)) {
+    return workingDirectoryFile;
+  }
+  const homeFile = import_node_path2.default.join((0, import_node_os4.homedir)(), ".netrc");
+  return import_node_fs6.default.existsSync(homeFile) ? homeFile : void 0;
 }
 function getResolutionStrategy() {
   const resolutionStrategyInput = getInput("resolution-strategy");
@@ -103619,7 +103772,8 @@ async function setupUv(inputs, platform2, arch3) {
     checksum,
     inputs.githubToken,
     inputs.downloadFromAstralMirror,
-    toolCacheName
+    toolCacheName,
+    manifestSource.netrcFile
   );
   return {
     uvDir: downloadResult.cachedToolDir,

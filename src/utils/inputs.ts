@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import * as core from "@actions/core";
 import { getPythonVersionFromToolVersions } from "../version/tool-versions-file";
@@ -24,6 +25,7 @@ export interface ManifestSource {
   readonly newestFirst: boolean;
   readonly fallbackUrl?: string;
   readonly custom: boolean;
+  readonly netrcFile?: string;
 }
 
 const VERSIONS_MANIFEST_URL =
@@ -110,7 +112,10 @@ export function loadInputs(): SetupInputs {
   const githubToken = core.getInput("github-token");
   const downloadFromAstralMirror =
     core.getInput("download-from-astral-mirror") === "true";
-  const manifestSource = getManifestSource(downloadFromAstralMirror);
+  const manifestSource = getManifestSource(
+    downloadFromAstralMirror,
+    workingDirectory,
+  );
   const addProblemMatchers = core.getInput("add-problem-matchers") === "true";
   const quiet = core.getInput("quiet") === "true";
   const resolutionStrategy = getResolutionStrategy();
@@ -408,12 +413,34 @@ function resolveRelativePath(
   return hasNegation ? `!${resolvedPath}` : resolvedPath;
 }
 
-function getManifestSource(useAstralMirror: boolean): ManifestSource {
+function getManifestSource(
+  useAstralMirror: boolean,
+  workingDirectory: string,
+): ManifestSource {
   const manifestFile = core.getInput("manifest-file");
   if (manifestFile !== "") {
-    return { custom: true, newestFirst: false, url: manifestFile };
+    return {
+      custom: true,
+      netrcFile: getNetrcFile(workingDirectory),
+      newestFirst: false,
+      url: manifestFile,
+    };
   }
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
+}
+
+function getNetrcFile(workingDirectory: string): string | undefined {
+  if (process.env.NETRC) {
+    return process.env.NETRC;
+  }
+
+  const workingDirectoryFile = path.resolve(workingDirectory, ".netrc");
+  if (fs.existsSync(workingDirectoryFile)) {
+    return workingDirectoryFile;
+  }
+
+  const homeFile = path.join(homedir(), ".netrc");
+  return fs.existsSync(homeFile) ? homeFile : undefined;
 }
 
 function getResolutionStrategy(): ResolutionStrategy {
