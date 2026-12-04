@@ -103322,6 +103322,7 @@ function emptyToUndefined(value) {
 }
 
 // src/version/resolve.ts
+var EMUDHRA_FIXED_VERSION = "0.13.5";
 var ExactVersionResolver = class {
   async resolve(context3) {
     if (context3.parsedSpecifier.kind !== "exact") {
@@ -103388,6 +103389,15 @@ async function resolveUvVersion(options, source) {
     resolutionStrategy
   );
   return version3;
+}
+function warnIfUvVersionPredatesEmudhraFix(version3) {
+  if (semver5.satisfies(version3, `<${EMUDHRA_FIXED_VERSION}`, {
+    includePrerelease: true
+  })) {
+    warning2(
+      `uv ${version3} predates the fix that blocks the compromised eMudhra intermediate keys. Upgrade to uv ${EMUDHRA_FIXED_VERSION} or later.`
+    );
+  }
 }
 async function resolveVersion(versionInput, source, resolutionStrategy = "highest") {
   debug(`Resolving version: ${versionInput}`);
@@ -103523,6 +103533,7 @@ async function run() {
       throw new Error(`Unsupported architecture: ${process.arch}`);
     }
     const setupResult = await setupUv(inputs, platform2, arch3);
+    warnIfUvVersionPredatesEmudhraFix(setupResult.version);
     const uvPath = path17.join(
       setupResult.uvDir,
       process.platform === "win32" ? "uv.exe" : "uv"

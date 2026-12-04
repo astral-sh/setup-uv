@@ -17,6 +17,8 @@ import {
 import type { ResolveUvVersionOptions } from "./types";
 import { resolveVersionRequest } from "./version-request-resolver";
 
+const EMUDHRA_FIXED_VERSION = "0.13.5";
+
 interface ConcreteVersionResolutionContext {
   source: ManifestSource;
   parsedSpecifier: ParsedVersionSpecifier;
@@ -135,6 +137,18 @@ export async function resolveUvVersion(
   );
 
   return version;
+}
+
+export function warnIfUvVersionPredatesEmudhraFix(version: string): void {
+  if (
+    semver.satisfies(version, `<${EMUDHRA_FIXED_VERSION}`, {
+      includePrerelease: true,
+    })
+  ) {
+    log.warning(
+      `uv ${version} predates the fix that blocks the compromised eMudhra intermediate keys. Upgrade to uv ${EMUDHRA_FIXED_VERSION} or later.`,
+    );
+  }
 }
 
 export async function resolveVersion(

@@ -24,7 +24,10 @@ import {
 } from "./utils/platforms";
 import { setupPythonArch } from "./utils/python-arch";
 import { getPythonRuntimeId } from "./utils/python-runtime";
-import { resolveUvVersion } from "./version/resolve";
+import {
+  resolveUvVersion,
+  warnIfUvVersionPredatesEmudhraFix,
+} from "./version/resolve";
 
 const sourceDir = __dirname;
 
@@ -93,6 +96,8 @@ async function run(): Promise<void> {
       throw new Error(`Unsupported architecture: ${process.arch}`);
     }
     const setupResult = await setupUv(inputs, platform, arch);
+    warnIfUvVersionPredatesEmudhraFix(setupResult.version);
+
     const uvPath = path.join(
       setupResult.uvDir,
       process.platform === "win32" ? "uv.exe" : "uv",
