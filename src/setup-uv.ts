@@ -214,6 +214,7 @@ async function setupUv(
     inputs.githubToken,
     inputs.downloadFromAstralMirror,
     toolCacheName,
+    manifestSource.netrcFile,
   );
 
   return {

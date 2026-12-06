@@ -29,7 +29,9 @@ const mockGetBooleanInput = jest.fn(
 const mockGetInput = jest.fn((name: string) => mockInputs[name] ?? "");
 const mockInfo = jest.fn();
 const mockWarning = jest.fn();
+const mockHomedir = jest.fn(() => os.homedir());
 
+jest.unstable_mockModule("node:os", () => ({ homedir: mockHomedir }));
 jest.unstable_mockModule("@actions/core", () => ({
   debug: mockDebug,
   getBooleanInput: mockGetBooleanInput,
@@ -140,11 +142,42 @@ describe("loadInputs", () => {
     mockInputs["download-from-astral-mirror"] = "true";
     mockInputs["manifest-file"] = "https://example.com/custom.ndjson";
 
-    expect(loadInputs().manifestSource).toStrictEqual({
+    expect(loadInputs().manifestSource).toMatchObject({
       custom: true,
       newestFirst: false,
       url: "https://example.com/custom.ndjson",
     });
+  });
+
+  it("prefers NETRC, then the working directory, then the home directory, skipping parents", () => {
+    const workspace = createTempProject({ ".netrc": "", "app/.netrc": "" });
+    const home = createTempProject({ ".netrc": "" });
+    const override = path.join(home, "custom.netrc");
+    fs.writeFileSync(override, "");
+    mockHomedir.mockReturnValue(home);
+    jest.replaceProperty(process, "env", {
+      ...process.env,
+      GITHUB_WORKSPACE: workspace,
+      NETRC: override,
+    });
+    mockInputs["working-directory"] = path.join(workspace, "app");
+    mockInputs["manifest-file"] = "https://example.com/custom.ndjson";
+
+    try {
+      expect(loadInputs().manifestSource.netrcFile).toBe(override);
+      delete process.env.NETRC;
+      const workingDirectoryFile = path.join(workspace, "app", ".netrc");
+      expect(loadInputs().manifestSource.netrcFile).toBe(workingDirectoryFile);
+      fs.unlinkSync(workingDirectoryFile);
+      expect(loadInputs().manifestSource.netrcFile).toBe(
+        path.join(home, ".netrc"),
+      );
+      delete mockInputs["manifest-file"];
+      expect(loadInputs().manifestSource.netrcFile).toBeUndefined();
+    } finally {
+      jest.restoreAllMocks();
+      mockHomedir.mockReset().mockImplementation(() => os.homedir());
+    }
   });
 
   it("loads require-checksums", () => {

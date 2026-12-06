@@ -8,6 +8,7 @@ import {
   TOOL_CACHE_NAME,
 } from "../utils/constants";
 import * as log from "../utils/logging";
+import { netrcAuthorization } from "../utils/netrc";
 import type { Architecture, Platform } from "../utils/platforms";
 import { validateChecksum } from "./checksum/checksum";
 import { KNOWN_CHECKSUMS } from "./checksum/known-checksums";
@@ -53,6 +54,7 @@ export async function downloadVersion(
   githubToken: string,
   downloadFromAstralMirror = true,
   toolCacheName = TOOL_CACHE_NAME,
+  netrcFile?: string,
 ): Promise<{ version: string; cachedToolDir: string }> {
   const manifestChecksum = artifact.checksum;
 
@@ -60,6 +62,10 @@ export async function downloadVersion(
     ? rewriteToMirror(artifact.downloadUrl)
     : undefined;
   const downloadUrl = mirrorUrl ?? artifact.downloadUrl;
+  const resolveAuthorization = async (url: string) =>
+    (url === artifact.downloadUrl
+      ? await netrcAuthorization(url, netrcFile)
+      : undefined) ?? githubTokenForUrl(url, githubToken);
 
   try {
     return await downloadArtifact(
@@ -70,7 +76,7 @@ export async function downloadVersion(
       version,
       checksum,
       manifestChecksum,
-      githubTokenForUrl(downloadUrl, githubToken),
+      await resolveAuthorization(downloadUrl),
       toolCacheName,
     );
   } catch (err) {
@@ -90,7 +96,7 @@ export async function downloadVersion(
       version,
       checksum,
       manifestChecksum,
-      githubTokenForUrl(artifact.downloadUrl, githubToken),
+      await resolveAuthorization(artifact.downloadUrl),
       toolCacheName,
     );
   }
@@ -129,14 +135,14 @@ async function downloadArtifact(
   version: string,
   checksum: string | undefined,
   manifestChecksum: string | undefined,
-  githubToken: string | undefined,
+  authorization: string | undefined,
   toolCacheName: string,
 ): Promise<{ version: string; cachedToolDir: string }> {
   log.info(`Downloading uv from "${downloadUrl}" ...`);
   const downloadPath = await tc.downloadTool(
     downloadUrl,
     undefined,
-    githubToken,
+    authorization,
   );
   await validateChecksum(
     checksum,
