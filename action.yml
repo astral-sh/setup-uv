@@ -86,6 +86,12 @@ inputs:
   manifest-file:
     description: "URL to a custom manifest file in the astral-sh/versions format."
     required: false
+  manifest-authorization:
+    description: "HTTP Authorization header value for the custom manifest (HTTPS only)."
+    required: false
+  archive-authorization:
+    description: "HTTP Authorization header value for uv release archives whose initial URL has the same origin as manifest-file (HTTPS only)."
+    required: false
   download-from-astral-mirror:
     description: "Use the Astral mirror for the default version manifest and uv release archives."
     default: "true"

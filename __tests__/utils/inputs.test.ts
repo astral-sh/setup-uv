@@ -28,6 +28,7 @@ const mockGetBooleanInput = jest.fn(
 );
 const mockGetInput = jest.fn((name: string) => mockInputs[name] ?? "");
 const mockInfo = jest.fn();
+const mockSetSecret = jest.fn();
 const mockWarning = jest.fn();
 
 jest.unstable_mockModule("@actions/core", () => ({
@@ -35,6 +36,7 @@ jest.unstable_mockModule("@actions/core", () => ({
   getBooleanInput: mockGetBooleanInput,
   getInput: mockGetInput,
   info: mockInfo,
+  setSecret: mockSetSecret,
   warning: mockWarning,
 }));
 
@@ -133,18 +135,43 @@ describe("loadInputs", () => {
     ],
   ])("selects the official source when the mirror is %s", (mirror, source) => {
     mockInputs["download-from-astral-mirror"] = mirror;
-    expect(loadInputs().manifestSource).toStrictEqual(source);
+    mockInputs["manifest-authorization"] = "Bearer private";
+    mockInputs["archive-authorization"] = "Bearer archive";
+    mockInputs["github-token"] = "token";
+    const inputs = loadInputs();
+    expect(inputs.manifestSource).toStrictEqual(source);
+    expect(inputs.archiveAuth(source.url)).toBeUndefined();
+    expect(inputs.archiveAuth("https://github.com")).toBe("token");
   });
 
   it("uses an explicit manifest source even with the mirror enabled", () => {
     mockInputs["download-from-astral-mirror"] = "true";
     mockInputs["manifest-file"] = "https://example.com/custom.ndjson";
+    mockInputs["manifest-authorization"] = "Bearer private";
+    mockInputs["archive-authorization"] = "Basic dGVzdDp0ZXN0";
 
-    expect(loadInputs().manifestSource).toStrictEqual({
+    const { manifestSource, archiveAuth } = loadInputs();
+    expect(manifestSource).toMatchObject({
       custom: true,
       newestFirst: false,
       url: "https://example.com/custom.ndjson",
     });
+    expect(manifestSource.authProvider?.(manifestSource.url)).toBe(
+      "Bearer private",
+    );
+    const archiveUrl = "https://example.com/uv.tar.gz";
+    expect(manifestSource.authProvider?.(archiveUrl)).toBeUndefined();
+    expect(archiveAuth(archiveUrl)).toBe("Basic dGVzdDp0ZXN0");
+    expect(mockSetSecret).toHaveBeenCalledWith("Bearer private");
+    expect(mockSetSecret).toHaveBeenCalledWith("Basic dGVzdDp0ZXN0");
+  });
+
+  it("rejects multiple header lines without including the credential in the error", () => {
+    mockInputs["manifest-file"] = "https://example.com/custom.ndjson";
+    mockInputs["archive-authorization"] = "Bearer private\r\nX-Other: value";
+    expect(loadInputs).toThrow(
+      /^archive-authorization must be a single HTTP Authorization header value\.$/,
+    );
   });
 
   it("loads require-checksums", () => {

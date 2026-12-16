@@ -6,6 +6,7 @@ export function createSetupInputs(
   return {
     activateEnvironment: false,
     addProblemMatchers: false,
+    archiveAuth: () => undefined,
     cacheDependencyGlob: "uv.lock",
     cacheLocalPath: {
       path: "/tmp/setup-uv-cache",
@@ -17,7 +18,6 @@ export function createSetupInputs(
     downloadFromAstralMirror: false,
     enableCache: true,
     exportPythonArch: false,
-    githubToken: "",
     ignoreEmptyWorkdir: false,
     ignoreNothingToCache: false,
     manifestSource: {
