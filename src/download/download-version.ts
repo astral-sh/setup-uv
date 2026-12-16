@@ -2,15 +2,12 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import * as core from "@actions/core";
 import * as tc from "@actions/tool-cache";
-import {
-  ASTRAL_MIRROR_PREFIX,
-  GITHUB_RELEASES_PREFIX,
-  TOOL_CACHE_NAME,
-} from "../utils/constants";
+import { TOOL_CACHE_NAME } from "../utils/constants";
 import * as log from "../utils/logging";
 import type { Architecture, Platform } from "../utils/platforms";
 import { validateChecksum } from "./checksum/checksum";
 import { KNOWN_CHECKSUMS } from "./checksum/known-checksums";
+import type { ArtifactResult } from "./manifest";
 
 export function getIntrinsicChecksum(
   key: string,
@@ -48,33 +45,29 @@ export async function downloadVersion(
   platform: Platform,
   arch: Architecture,
   version: string,
-  artifact: { downloadUrl: string; checksum: string },
+  artifact: ArtifactResult,
   checksum: string | undefined,
   githubToken: string,
-  downloadFromAstralMirror = true,
   toolCacheName = TOOL_CACHE_NAME,
 ): Promise<{ version: string; cachedToolDir: string }> {
-  const manifestChecksum = artifact.checksum;
-
-  const mirrorUrl = downloadFromAstralMirror
-    ? rewriteToMirror(artifact.downloadUrl)
-    : undefined;
-  const downloadUrl = mirrorUrl ?? artifact.downloadUrl;
-
-  try {
-    return await downloadArtifact(
+  function download(downloadUrl: string) {
+    return downloadArtifact(
       downloadUrl,
       `uv-${arch}-${platform}`,
       platform,
       arch,
       version,
       checksum,
-      manifestChecksum,
+      artifact.checksum,
       githubTokenForUrl(downloadUrl, githubToken),
       toolCacheName,
     );
+  }
+
+  try {
+    return await download(artifact.downloadUrl);
   } catch (err) {
-    if (mirrorUrl === undefined) {
+    if (artifact.fallbackUrl === undefined) {
       throw err;
     }
 
@@ -82,30 +75,8 @@ export async function downloadVersion(
       `Failed to download from mirror, falling back to GitHub Releases: ${(err as Error).message}`,
     );
 
-    return await downloadArtifact(
-      artifact.downloadUrl,
-      `uv-${arch}-${platform}`,
-      platform,
-      arch,
-      version,
-      checksum,
-      manifestChecksum,
-      githubTokenForUrl(artifact.downloadUrl, githubToken),
-      toolCacheName,
-    );
+    return await download(artifact.fallbackUrl);
   }
-}
-
-/**
- * Rewrite a GitHub Releases URL to the Astral mirror.
- * Returns `undefined` if the URL does not match the expected GitHub prefix.
- */
-export function rewriteToMirror(url: string): string | undefined {
-  if (!url.startsWith(GITHUB_RELEASES_PREFIX)) {
-    return undefined;
-  }
-
-  return ASTRAL_MIRROR_PREFIX + url.slice(GITHUB_RELEASES_PREFIX.length);
 }
 
 function githubTokenForUrl(

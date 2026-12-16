@@ -1,6 +1,10 @@
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import * as core from "@actions/core";
+import {
+  ASTRAL_MIRROR_PREFIX,
+  GITHUB_RELEASES_PREFIX,
+} from "../utils/constants";
 import { fetch } from "../utils/fetch";
 import type { ManifestSource } from "../utils/inputs";
 import * as log from "../utils/logging";
@@ -23,6 +27,7 @@ export interface ArtifactResult {
   archiveFormat: string;
   checksum: string;
   downloadUrl: string;
+  fallbackUrl?: string;
 }
 
 interface CachedManifest {
@@ -113,6 +118,7 @@ export async function getArtifact(
   arch: string,
   platform: string,
   source: ManifestSource,
+  downloadFromAstralMirror = true,
 ): Promise<ArtifactResult | undefined> {
   const versionData = await findManifestVersion(
     source,
@@ -142,10 +148,15 @@ export async function getArtifact(
     `Multiple artifacts found for ${targetPlatform} in version ${version}`,
   );
 
+  const useMirror =
+    downloadFromAstralMirror && artifact.url.startsWith(GITHUB_RELEASES_PREFIX);
   return {
     archiveFormat: artifact.archive_format,
     checksum: artifact.sha256,
-    downloadUrl: artifact.url,
+    downloadUrl: useMirror
+      ? ASTRAL_MIRROR_PREFIX + artifact.url.slice(GITHUB_RELEASES_PREFIX.length)
+      : artifact.url,
+    fallbackUrl: useMirror ? artifact.url : undefined,
   };
 }
 

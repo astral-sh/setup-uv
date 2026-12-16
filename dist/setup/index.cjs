@@ -101200,47 +101200,31 @@ function tryGetFromToolCache(arch3, version3, toolCacheName = TOOL_CACHE_NAME) {
   const installedPath = find(toolCacheName, resolvedVersion, arch3);
   return { installedPath, version: resolvedVersion };
 }
-async function downloadVersion(platform2, arch3, version3, artifact, checksum, githubToken, downloadFromAstralMirror = true, toolCacheName = TOOL_CACHE_NAME) {
-  const manifestChecksum = artifact.checksum;
-  const mirrorUrl = downloadFromAstralMirror ? rewriteToMirror(artifact.downloadUrl) : void 0;
-  const downloadUrl = mirrorUrl ?? artifact.downloadUrl;
-  try {
-    return await downloadArtifact(
+async function downloadVersion(platform2, arch3, version3, artifact, checksum, githubToken, toolCacheName = TOOL_CACHE_NAME) {
+  function download(downloadUrl) {
+    return downloadArtifact(
       downloadUrl,
       `uv-${arch3}-${platform2}`,
       platform2,
       arch3,
       version3,
       checksum,
-      manifestChecksum,
+      artifact.checksum,
       githubTokenForUrl(downloadUrl, githubToken),
       toolCacheName
     );
+  }
+  try {
+    return await download(artifact.downloadUrl);
   } catch (err) {
-    if (mirrorUrl === void 0) {
+    if (artifact.fallbackUrl === void 0) {
       throw err;
     }
     warning2(
       `Failed to download from mirror, falling back to GitHub Releases: ${err.message}`
     );
-    return await downloadArtifact(
-      artifact.downloadUrl,
-      `uv-${arch3}-${platform2}`,
-      platform2,
-      arch3,
-      version3,
-      checksum,
-      manifestChecksum,
-      githubTokenForUrl(artifact.downloadUrl, githubToken),
-      toolCacheName
-    );
+    return await download(artifact.fallbackUrl);
   }
-}
-function rewriteToMirror(url2) {
-  if (!url2.startsWith(GITHUB_RELEASES_PREFIX)) {
-    return void 0;
-  }
-  return ASTRAL_MIRROR_PREFIX + url2.slice(GITHUB_RELEASES_PREFIX.length);
 }
 function githubTokenForUrl(downloadUrl, githubToken) {
   try {
@@ -101383,7 +101367,7 @@ async function getAllVersions(source) {
   const versions = await fetchManifest(source);
   return versions.map((versionData) => versionData.version);
 }
-async function getArtifact(version3, arch3, platform2, source) {
+async function getArtifact(version3, arch3, platform2, source, downloadFromAstralMirror = true) {
   const versionData = await findManifestVersion(
     source,
     (candidate) => candidate.version === version3
@@ -101406,10 +101390,12 @@ async function getArtifact(version3, arch3, platform2, source) {
     matchingArtifacts,
     `Multiple artifacts found for ${targetPlatform} in version ${version3}`
   );
+  const useMirror = downloadFromAstralMirror && artifact.url.startsWith(GITHUB_RELEASES_PREFIX);
   return {
     archiveFormat: artifact.archive_format,
     checksum: artifact.sha256,
-    downloadUrl: artifact.url
+    downloadUrl: useMirror ? ASTRAL_MIRROR_PREFIX + artifact.url.slice(GITHUB_RELEASES_PREFIX.length) : artifact.url,
+    fallbackUrl: useMirror ? artifact.url : void 0
   };
 }
 async function fetchManifestResponse(source) {
@@ -103683,7 +103669,8 @@ async function setupUv(inputs, platform2, arch3) {
     resolvedVersion,
     arch3,
     platform2,
-    manifestSource
+    manifestSource,
+    inputs.downloadFromAstralMirror
   );
   if (artifact === void 0) {
     const target = `version ${resolvedVersion}, arch ${arch3}, platform ${platform2}`;
@@ -103701,7 +103688,6 @@ async function setupUv(inputs, platform2, arch3) {
     artifact,
     checksum,
     inputs.githubToken,
-    inputs.downloadFromAstralMirror,
     toolCacheName
   );
   return {
