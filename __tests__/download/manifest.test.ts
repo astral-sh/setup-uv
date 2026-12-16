@@ -159,6 +159,8 @@ describe("manifest", () => {
           checksum:
             "fcf0a9ea6599c6ae28a4c854ac6da76f2c889354d7c36ce136ef071f7ab9721f",
           downloadUrl:
+            "https://releases.astral.sh/github/uv/releases/download/0.9.26/uv-aarch64-apple-darwin.tar.gz",
+          fallbackUrl:
             "https://github.com/astral-sh/uv/releases/download/0.9.26/uv-aarch64-apple-darwin.tar.gz",
         });
         expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
@@ -349,7 +351,7 @@ describe("manifest", () => {
       );
     });
 
-    it("finds an artifact by version and platform", async () => {
+    it("uses the mirror with GitHub Releases as fallback", async () => {
       const artifact = await getArtifact(
         "0.9.26",
         "aarch64",
@@ -362,16 +364,38 @@ describe("manifest", () => {
         checksum:
           "fcf0a9ea6599c6ae28a4c854ac6da76f2c889354d7c36ce136ef071f7ab9721f",
         downloadUrl:
+          "https://releases.astral.sh/github/uv/releases/download/0.9.26/uv-aarch64-apple-darwin.tar.gz",
+        fallbackUrl:
           "https://github.com/astral-sh/uv/releases/download/0.9.26/uv-aarch64-apple-darwin.tar.gz",
       });
     });
 
-    it("finds a windows artifact", async () => {
+    it.each([
+      "https://example.com/uv.tar.gz",
+      "https://github.com/other/repo/releases/download/v1.0/file.tar.gz",
+    ])("leaves %s unchanged without a fallback", async (url) => {
+      const data = sampleManifestResponse.replace(
+        "https://github.com/astral-sh/uv/releases/download/0.9.26/uv-aarch64-apple-darwin.tar.gz",
+        url,
+      );
+      mockFetch.mockResolvedValue(createMockResponse(true, 200, "OK", data));
+      const artifact = await getArtifact(
+        "0.9.26",
+        "aarch64",
+        "apple-darwin",
+        customManifest,
+      );
+      expect(artifact?.downloadUrl).toBe(url);
+      expect(artifact?.fallbackUrl).toBeUndefined();
+    });
+
+    it("uses the original Windows archive URL when the mirror is disabled", async () => {
       const artifact = await getArtifact(
         "0.9.26",
         "x86_64",
         "pc-windows-msvc",
-        ASTRAL_MANIFEST,
+        githubManifest,
+        false,
       );
 
       expect(artifact).toEqual({
@@ -399,6 +423,8 @@ describe("manifest", () => {
         archiveFormat: "zip",
         checksum: "default-checksum",
         downloadUrl:
+          "https://releases.astral.sh/github/uv/releases/download/0.9.26/uv-aarch64-apple-darwin.zip",
+        fallbackUrl:
           "https://github.com/astral-sh/uv/releases/download/0.9.26/uv-aarch64-apple-darwin.zip",
       });
     });

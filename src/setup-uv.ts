@@ -189,6 +189,7 @@ async function setupUv(
     arch,
     platform,
     manifestSource,
+    inputs.downloadFromAstralMirror,
   );
   if (artifact === undefined) {
     const target = `version ${resolvedVersion}, arch ${arch}, platform ${platform}`;
@@ -212,7 +213,6 @@ async function setupUv(
     artifact,
     checksum,
     inputs.githubToken,
-    inputs.downloadFromAstralMirror,
     toolCacheName,
   );
 

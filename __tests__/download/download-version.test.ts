@@ -64,9 +64,7 @@ jest.unstable_mockModule("../../src/download/checksum/known-version", () => ({
   getLatestKnownVersion: mockGetLatestKnownVersion,
 }));
 
-const { downloadVersion, rewriteToMirror } = await import(
-  "../../src/download/download-version"
-);
+const { downloadVersion } = await import("../../src/download/download-version");
 const { resolveVersion } = await import("../../src/version/resolve");
 const { ASTRAL_MANIFEST } = await import("../../src/utils/inputs");
 
@@ -274,15 +272,23 @@ describe("download-version", () => {
       "https://releases.astral.sh/github/uv/releases/download/0.9.26/uv-x86_64-unknown-linux-gnu.tar.gz";
     const customUrl = "https://example.com/uv.tar.gz";
 
-    function install(downloadUrl: string, checksum?: string, useMirror = true) {
+    function install(
+      downloadUrl: string,
+      checksum?: string,
+      fallbackUrl?: string,
+    ) {
       return downloadVersion(
         "unknown-linux-gnu",
         "x86_64",
         "0.9.26",
-        { checksum: "manifest-checksum", downloadUrl },
+        {
+          archiveFormat: "tar.gz",
+          checksum: "manifest-checksum",
+          downloadUrl,
+          fallbackUrl,
+        },
         checksum,
         "token",
-        useMirror,
       );
     }
 
@@ -299,9 +305,10 @@ describe("download-version", () => {
       );
     });
 
-    it("rewrites GitHub Releases URLs to the Astral mirror", async () => {
-      await install(githubUrl);
+    it("only downloads from the primary URL on success", async () => {
+      await install(mirrorUrl, undefined, githubUrl);
 
+      expect(mockDownloadTool).toHaveBeenCalledTimes(1);
       expect(mockDownloadTool).toHaveBeenCalledWith(
         mirrorUrl,
         undefined,
@@ -326,7 +333,7 @@ describe("download-version", () => {
         .mockRejectedValueOnce(new Error("mirror unavailable"))
         .mockResolvedValueOnce("/tmp/downloaded");
 
-      await install(githubUrl);
+      await install(mirrorUrl, undefined, githubUrl);
 
       expect(mockDownloadTool).toHaveBeenCalledTimes(2);
       expect(mockDownloadTool).toHaveBeenNthCalledWith(
@@ -354,8 +361,8 @@ describe("download-version", () => {
       expect(mockDownloadTool).toHaveBeenCalledTimes(1);
     });
 
-    it("skips the Astral mirror when downloadFromAstralMirror is false", async () => {
-      await install(githubUrl, undefined, false);
+    it("downloads directly from GitHub when given a GitHub URL", async () => {
+      await install(githubUrl);
 
       expect(mockDownloadTool).toHaveBeenCalledWith(
         githubUrl,
@@ -363,30 +370,6 @@ describe("download-version", () => {
         "token",
       );
       expect(mockDownloadTool).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe("rewriteToMirror", () => {
-    it("rewrites a GitHub Releases URL to the Astral mirror", () => {
-      expect(
-        rewriteToMirror(
-          "https://github.com/astral-sh/uv/releases/download/0.9.26/uv-x86_64-unknown-linux-gnu.tar.gz",
-        ),
-      ).toBe(
-        "https://releases.astral.sh/github/uv/releases/download/0.9.26/uv-x86_64-unknown-linux-gnu.tar.gz",
-      );
-    });
-
-    it("returns undefined for non-GitHub URLs", () => {
-      expect(rewriteToMirror("https://example.com/uv.tar.gz")).toBeUndefined();
-    });
-
-    it("returns undefined for a different GitHub repo", () => {
-      expect(
-        rewriteToMirror(
-          "https://github.com/other/repo/releases/download/v1.0/file.tar.gz",
-        ),
-      ).toBeUndefined();
     });
   });
 });
