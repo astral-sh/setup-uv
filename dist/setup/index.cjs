@@ -101236,76 +101236,54 @@ function tryGetFromToolCache(arch3, version3, toolCacheName = TOOL_CACHE_NAME) {
   const installedPath = find(toolCacheName, resolvedVersion, arch3);
   return { installedPath, version: resolvedVersion };
 }
-async function downloadVersion(platform2, arch3, version3, artifact, checksum, githubToken, toolCacheName = TOOL_CACHE_NAME) {
-  function download(downloadUrl) {
-    return downloadArtifact(
-      downloadUrl,
-      `uv-${arch3}-${platform2}`,
-      platform2,
-      arch3,
-      version3,
+async function downloadVersion(platform2, arch3, version3, artifact, checksum, archiveAuth, toolCacheName = TOOL_CACHE_NAME) {
+  const install = async (url2, auth) => {
+    info2(`Downloading uv from "${url2}" ...`);
+    const downloadPath = await downloadTool(url2, void 0, auth?.(url2));
+    await validateChecksum(
       checksum,
-      artifact.checksum,
-      githubTokenForUrl(downloadUrl, githubToken),
-      toolCacheName
+      downloadPath,
+      arch3,
+      platform2,
+      version3,
+      artifact.checksum
     );
+    const uvDir = await extractArchive(downloadPath, platform2, arch3);
+    const cachedToolDir = await cacheDir(
+      uvDir,
+      toolCacheName,
+      version3,
+      arch3
+    );
+    return { cachedToolDir, version: version3 };
+  };
+  if (artifact.fallbackUrl === void 0) {
+    return install(artifact.downloadUrl, archiveAuth);
   }
   try {
-    return await download(artifact.downloadUrl);
+    return await install(artifact.downloadUrl);
   } catch (err) {
-    if (artifact.fallbackUrl === void 0) {
-      throw err;
-    }
     warning2(
       `Failed to download from mirror, falling back to GitHub Releases: ${err.message}`
     );
-    return await download(artifact.fallbackUrl);
+    return install(artifact.fallbackUrl, archiveAuth);
   }
 }
-function githubTokenForUrl(downloadUrl, githubToken) {
-  try {
-    return new URL(downloadUrl).origin === "https://github.com" ? githubToken : void 0;
-  } catch {
-    return void 0;
-  }
-}
-async function downloadArtifact(downloadUrl, artifactName, platform2, arch3, version3, checksum, manifestChecksum, githubToken, toolCacheName) {
-  info2(`Downloading uv from "${downloadUrl}" ...`);
-  const downloadPath = await downloadTool(
-    downloadUrl,
-    void 0,
-    githubToken
-  );
-  await validateChecksum(
-    checksum,
-    downloadPath,
-    arch3,
-    platform2,
-    version3,
-    manifestChecksum
-  );
-  let uvDir;
+async function extractArchive(downloadPath, platform2, arch3) {
   if (platform2 === "pc-windows-msvc") {
     try {
-      uvDir = await extractTar2(downloadPath, void 0, "x");
+      return await extractTar2(downloadPath, void 0, "x");
     } catch (err) {
       info2(
         `Extracting with tar failed, falling back to zip extraction: ${err.message}`
       );
-      const extension = getExtension(platform2);
-      const fullPathWithExtension = `${downloadPath}${extension}`;
-      await import_node_fs3.promises.copyFile(downloadPath, fullPathWithExtension);
-      uvDir = await extractZip(fullPathWithExtension);
+      const zipPath = `${downloadPath}.zip`;
+      await import_node_fs3.promises.copyFile(downloadPath, zipPath);
+      return extractZip(zipPath);
     }
-  } else {
-    const extractedDir = await extractTar2(downloadPath);
-    uvDir = path14.join(extractedDir, artifactName);
   }
-  const cachedToolDir = await cacheDir(uvDir, toolCacheName, version3, arch3);
-  return { cachedToolDir, version: version3 };
-}
-function getExtension(platform2) {
-  return platform2 === "pc-windows-msvc" ? ".zip" : ".tar.gz";
+  const extractedDir = await extractTar2(downloadPath);
+  return path14.join(extractedDir, `uv-${arch3}-${platform2}`);
 }
 
 // src/download/manifest.ts
@@ -101314,16 +101292,43 @@ var import_node_stream5 = require("node:stream");
 
 // src/utils/fetch.ts
 var import_undici2 = __toESM(require_undici2(), 1);
-var fetch = async (url2, opts) => {
-  const timeoutSignal = AbortSignal.timeout(5e3);
-  const existingSignal = opts.signal;
-  const mergedSignal = existingSignal ? AbortSignal.any([timeoutSignal, existingSignal]) : timeoutSignal;
-  return await (0, import_undici2.fetch)(url2, {
-    dispatcher: new import_undici2.EnvHttpProxyAgent(),
-    ...opts,
-    signal: mergedSignal
-  });
+var HttpsRequiredError = class extends Error {
+  constructor() {
+    super("The request URL and all redirects must use HTTPS.");
+  }
 };
+async function fetch(url2, {
+  authProvider,
+  dispatcher = new import_undici2.EnvHttpProxyAgent()
+}) {
+  if (authProvider) {
+    if (new URL(url2).protocol !== "https:") {
+      throw new HttpsRequiredError();
+    }
+    dispatcher = dispatcher.compose((dispatch) => (request, handler) => {
+      if (!request.origin || new URL(request.origin).protocol !== "https:") {
+        throw new HttpsRequiredError();
+      }
+      return dispatch(request, handler);
+    });
+  }
+  const authorization = authProvider?.(url2);
+  if (authorization) {
+    debug2(`Using an Authorization header for ${new URL(url2).origin}.`);
+  }
+  try {
+    return await (0, import_undici2.fetch)(url2, {
+      dispatcher,
+      headers: authorization ? { authorization } : void 0,
+      signal: AbortSignal.timeout(5e3)
+    });
+  } catch (error2) {
+    if (error2 instanceof Error && error2.cause instanceof HttpsRequiredError) {
+      throw error2.cause;
+    }
+    throw error2;
+  }
+}
 
 // src/download/variant-selection.ts
 function selectDefaultVariant(entries, duplicateEntryDescription) {
@@ -101436,7 +101441,7 @@ async function getArtifact(version3, arch3, platform2, source, downloadFromAstra
 }
 async function fetchManifestResponse(source) {
   try {
-    return await fetchManifestResponseFromUrl(source.url);
+    return await fetchManifestResponseFromUrl(source.url, source.authProvider);
   } catch (error2) {
     if (source.fallbackUrl === void 0) {
       throw error2;
@@ -101444,34 +101449,31 @@ async function fetchManifestResponse(source) {
     info2(
       `Failed to fetch manifest from ${source.url}, falling back to ${source.fallbackUrl}: ${error2.message}`
     );
-    return await fetchManifestResponseFromUrl(source.fallbackUrl);
+    return fetchManifestResponseFromUrl(source.fallbackUrl);
   }
 }
-async function fetchManifestResponseFromUrl(manifestUrl) {
-  let response;
-  for (let attempt = 1; attempt <= MANIFEST_FETCH_ATTEMPTS; attempt++) {
-    info2(`Fetching manifest data from ${manifestUrl} ...`);
+async function fetchManifestResponseFromUrl(manifestUrl, authProvider) {
+  info2(`Fetching manifest data from ${manifestUrl} ...`);
+  for (let attempt = 1; ; attempt++) {
+    let response;
     try {
-      response = await fetch(manifestUrl, {});
-      break;
+      response = await fetch(manifestUrl, { authProvider });
     } catch (error2) {
-      if (attempt >= MANIFEST_FETCH_ATTEMPTS) {
+      if (error2 instanceof HttpsRequiredError || attempt >= MANIFEST_FETCH_ATTEMPTS) {
         throw error2;
       }
       const delayMs = 1e3 * 2 ** (attempt - 1);
       info2(`Manifest fetch failed; retrying in ${delayMs}ms ...`);
       await new Promise((resolve3) => setTimeout(resolve3, delayMs));
+      continue;
     }
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch manifest data: ${response.status} ${response.statusText}`
+      );
+    }
+    return response;
   }
-  if (response === void 0) {
-    throw new Error("Manifest fetch attempts exhausted.");
-  }
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch manifest data: ${response.status} ${response.statusText}`
-    );
-  }
-  return response;
 }
 async function findManifestVersion(source, predicate) {
   if (!source.newestFirst) {
@@ -101573,6 +101575,28 @@ function isRecord(value) {
 // src/utils/inputs.ts
 var import_node_fs6 = __toESM(require("node:fs"), 1);
 var import_node_path2 = __toESM(require("node:path"), 1);
+
+// src/download/auth.ts
+function createAuthProviders(manifestUrl, credentials) {
+  const { manifest, archive, githubToken } = credentials;
+  const httpsOnly = Boolean(manifestUrl && (manifest || archive));
+  const manifestOrigin = httpsOnly ? new URL(manifestUrl).origin : void 0;
+  return {
+    archive(url2) {
+      const { origin, protocol } = new URL(url2);
+      if (httpsOnly && protocol !== "https:") {
+        throw new Error(
+          "Archive URLs must use HTTPS when authentication is configured."
+        );
+      }
+      if (archive && origin === manifestOrigin) {
+        return archive;
+      }
+      return origin === "https://github.com" ? githubToken : void 0;
+    },
+    manifest: httpsOnly ? (url2) => url2 === manifestUrl ? manifest : void 0 : void 0
+  };
+}
 
 // src/version/tool-versions-file.ts
 var import_node_fs4 = __toESM(require("node:fs"), 1);
@@ -102352,15 +102376,20 @@ function loadInputs() {
   const toolBinDir = getToolBinDir(workingDirectory);
   const toolDir = getToolDir(workingDirectory);
   const pythonDir = getUvPythonDir();
-  const githubToken = getInput("github-token");
   const downloadFromAstralMirror = getInput("download-from-astral-mirror") === "true";
-  const manifestSource = getManifestSource(downloadFromAstralMirror);
+  const manifestFile = getInput("manifest-file");
+  const auth = createAuthProviders(manifestFile, {
+    archive: getAuthorization("archive-authorization"),
+    githubToken: getInput("github-token") || void 0,
+    manifest: getAuthorization("manifest-authorization")
+  });
   const addProblemMatchers = getInput("add-problem-matchers") === "true";
   const quiet2 = getInput("quiet") === "true";
   const resolutionStrategy = getResolutionStrategy();
   return {
     activateEnvironment: activateEnvironment2,
     addProblemMatchers,
+    archiveAuth: auth.archive,
     cacheDependencyGlob,
     cacheLocalPath,
     cachePython,
@@ -102369,10 +102398,13 @@ function loadInputs() {
     downloadFromAstralMirror,
     enableCache,
     exportPythonArch,
-    githubToken,
     ignoreEmptyWorkdir,
     ignoreNothingToCache,
-    manifestSource,
+    manifestSource: getManifestSource(
+      manifestFile,
+      downloadFromAstralMirror,
+      auth.manifest
+    ),
     noProject,
     pruneCache,
     pythonArch,
@@ -102605,12 +102637,30 @@ function resolveRelativePath(workingDirectory, inputPath) {
   );
   return hasNegation ? `!${resolvedPath}` : resolvedPath;
 }
-function getManifestSource(useAstralMirror) {
-  const manifestFile = getInput("manifest-file");
+function getManifestSource(manifestFile, useAstralMirror, authProvider) {
   if (manifestFile !== "") {
-    return { custom: true, newestFirst: false, url: manifestFile };
+    return {
+      authProvider,
+      custom: true,
+      newestFirst: false,
+      url: manifestFile
+    };
   }
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
+}
+function getAuthorization(input) {
+  const value = getInput(input);
+  if (!value) {
+    return void 0;
+  }
+  setSecret(value);
+  delete process.env[`INPUT_${input.toUpperCase()}`];
+  if (/[\r\n]/.test(value)) {
+    throw new Error(
+      `${input} must be a single HTTP Authorization header value.`
+    );
+  }
+  return value;
 }
 function getResolutionStrategy() {
   const resolutionStrategyInput = getInput("resolution-strategy");
@@ -103723,7 +103773,7 @@ async function setupUv(inputs, platform2, arch3) {
     resolvedVersion,
     artifact,
     checksum,
-    inputs.githubToken,
+    inputs.archiveAuth,
     toolCacheName
   );
   return {
