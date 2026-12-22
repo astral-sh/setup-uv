@@ -8,6 +8,8 @@ on:
 
 permissions: {}
 
+concurrency: update-known-checksums
+
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
@@ -17,7 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: true
+          ref: main
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -27,33 +30,18 @@ jobs:
         run:
           node dist/update-known-checksums/index.cjs
           src/download/checksum/known-checksums.json
-      - name: Check for changes
-        id: changes-exist
-        run: |
-          git status --porcelain
-          if [ -n "$(git status --porcelain)" ]; then
-              echo "changes-exist=true" >> "$GITHUB_OUTPUT"
-          else
-              echo "changes-exist=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Compile changes
-        if: ${{ steps.changes-exist.outputs.changes-exist == 'true' }}
+      - name: Build and stage updated checksums
+        if: steps.update-known-checksums.outputs.latest-version != ''
         run: |
           npm ci --ignore-scripts
           npm audit signatures
           npm run all
-      - name: Create Pull Request
-        if: ${{ steps.changes-exist.outputs.changes-exist == 'true' }}
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+          git add -- src/download/checksum/known-checksums.json dist
+      - name: Sync checksum pull request
+        if: steps.update-known-checksums.outputs.latest-version != ''
+        uses: astral-sh/github-actions/sync-pr@7bbc49eb2b2fb43532bb65b0bc4d74bb073ba10c # 2026.12.21
         with:
-          commit-message: "chore: update known checksums"
-          title:
-            "chore: update known checksums for ${{
-            steps.update-known-checksums.outputs.latest-version }}"
-          body:
-            "chore: update known checksums for ${{
-            steps.update-known-checksums.outputs.latest-version }}"
-          base: main
-          labels: "automated-pr,update-known-checksums"
           branch: update-known-checksums-pr
-          delete-branch: true
+          title: "chore: update known checksums for ${{ steps.update-known-checksums.outputs.latest-version }}"
+          body: "chore: update known checksums for ${{ steps.update-known-checksums.outputs.latest-version }}"
+          labels: "automated-pr,update-known-checksums"
