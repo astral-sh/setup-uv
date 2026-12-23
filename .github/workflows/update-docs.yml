@@ -20,8 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: false
       - name: Get tag info
         id: tag-info
         run: |
@@ -49,27 +50,16 @@ jobs:
           echo "Replacing $OLD_SHA # $OLD_VERSION with $NEW_SHA # $NEW_VERSION"
           find README.md docs/ -type f \( -name "*.md" \) -exec \
             sed -i "s|$OLD_SHA # $OLD_VERSION|$NEW_SHA # $NEW_VERSION|g" {} +
+          git add -- README.md 'docs/*.md'
         env:
           NEW_SHA: ${{ steps.tag-info.outputs.sha }}
           NEW_VERSION: ${{ steps.tag-info.outputs.tag }}
-      - name: Check for changes
-        id: changes-exist
-        run: |
-          if [ -n "$(git status --porcelain)" ]; then
-              echo "changes-exist=true" >> "$GITHUB_OUTPUT"
-          else
-              echo "changes-exist=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Create Pull Request
-        if: ${{ steps.changes-exist.outputs.changes-exist == 'true' }}
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+      - name: Sync documentation pull request
+        uses: astral-sh/github-actions/sync-pr@7bbc49eb2b2fb43532bb65b0bc4d74bb073ba10c # 2026.12.21
         with:
-          commit-message: "docs: update version references to ${{ steps.tag-info.outputs.tag }}"
+          branch: update-docs-${{ steps.tag-info.outputs.tag }}
           title: "docs: update version references to ${{ steps.tag-info.outputs.tag }}"
           body: |
             Update `uses: astral-sh/setup-uv@...` references in documentation to
             `${{ steps.tag-info.outputs.sha }} # ${{ steps.tag-info.outputs.tag }}`.
-          base: main
           labels: "automated-pr,documentation"
-          branch: update-docs-${{ steps.tag-info.outputs.tag }}
-          delete-branch: true
