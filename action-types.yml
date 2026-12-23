@@ -60,6 +60,10 @@ inputs:
     type: string
   manifest-file:
     type: string
+  manifest-authorization:
+    type: string
+  archive-authorization:
+    type: string
   download-from-astral-mirror:
     type: boolean
   add-problem-matchers:

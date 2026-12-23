@@ -212,7 +212,7 @@ async function setupUv(
     resolvedVersion,
     artifact,
     checksum,
-    inputs.githubToken,
+    inputs.archiveAuth,
     toolCacheName,
   );
 

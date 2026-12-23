@@ -65488,6 +65488,29 @@ var STATE_UV_VERSION = "uv-version";
 var import_node_fs4 = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
 
+// src/download/auth.ts
+function createAuthProviders(manifestUrl, credentials) {
+  const { manifest, archive, githubToken } = credentials;
+  const httpsOnly = Boolean(manifestUrl && (manifest || archive));
+  const manifestOrigin = httpsOnly ? new URL(manifestUrl).origin : void 0;
+  return {
+    archive(url2) {
+      const { origin, protocol } = new URL(url2);
+      if (httpsOnly && protocol !== "https:") {
+        throw new Error(
+          "Archive URLs must use HTTPS when authentication is configured."
+        );
+      }
+      if (archive && origin === manifestOrigin) {
+        return archive;
+      }
+      return origin === "https://github.com" ? githubToken : void 0;
+    },
+    manifest: httpsOnly ? (url2) => url2 === manifestUrl ? manifest : void 0 : void 0
+  };
+}
+__name(createAuthProviders, "createAuthProviders");
+
 // src/version/tool-versions-file.ts
 var import_node_fs2 = __toESM(require("node:fs"), 1);
 function getPythonVersionFromToolVersions(filePath) {
@@ -66273,15 +66296,20 @@ function loadInputs() {
   const toolBinDir = getToolBinDir(workingDirectory);
   const toolDir = getToolDir(workingDirectory);
   const pythonDir = getUvPythonDir();
-  const githubToken = getInput("github-token");
   const downloadFromAstralMirror = getInput("download-from-astral-mirror") === "true";
-  const manifestSource = getManifestSource(downloadFromAstralMirror);
+  const manifestFile = getInput("manifest-file");
+  const auth = createAuthProviders(manifestFile, {
+    archive: getAuthorization("archive-authorization"),
+    githubToken: getInput("github-token") || void 0,
+    manifest: getAuthorization("manifest-authorization")
+  });
   const addProblemMatchers = getInput("add-problem-matchers") === "true";
   const quiet2 = getInput("quiet") === "true";
   const resolutionStrategy = getResolutionStrategy();
   return {
     activateEnvironment,
     addProblemMatchers,
+    archiveAuth: auth.archive,
     cacheDependencyGlob,
     cacheLocalPath,
     cachePython,
@@ -66290,10 +66318,13 @@ function loadInputs() {
     downloadFromAstralMirror,
     enableCache,
     exportPythonArch,
-    githubToken,
     ignoreEmptyWorkdir,
     ignoreNothingToCache,
-    manifestSource,
+    manifestSource: getManifestSource(
+      manifestFile,
+      downloadFromAstralMirror,
+      auth.manifest
+    ),
     noProject,
     pruneCache: pruneCache2,
     pythonArch,
@@ -66541,14 +66572,33 @@ function resolveRelativePath(workingDirectory, inputPath) {
   return hasNegation ? `!${resolvedPath}` : resolvedPath;
 }
 __name(resolveRelativePath, "resolveRelativePath");
-function getManifestSource(useAstralMirror) {
-  const manifestFile = getInput("manifest-file");
+function getManifestSource(manifestFile, useAstralMirror, authProvider) {
   if (manifestFile !== "") {
-    return { custom: true, newestFirst: false, url: manifestFile };
+    return {
+      authProvider,
+      custom: true,
+      newestFirst: false,
+      url: manifestFile
+    };
   }
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
 }
 __name(getManifestSource, "getManifestSource");
+function getAuthorization(input) {
+  const value = getInput(input);
+  if (!value) {
+    return void 0;
+  }
+  setSecret(value);
+  delete process.env[`INPUT_${input.toUpperCase()}`];
+  if (/[\r\n]/.test(value)) {
+    throw new Error(
+      `${input} must be a single HTTP Authorization header value.`
+    );
+  }
+  return value;
+}
+__name(getAuthorization, "getAuthorization");
 function getResolutionStrategy() {
   const resolutionStrategyInput = getInput("resolution-strategy");
   if (resolutionStrategyInput === "lowest") {

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as core from "@actions/core";
+import { type AuthProvider, createAuthProviders } from "../download/auth";
 import { getPythonVersionFromToolVersions } from "../version/tool-versions-file";
 import { getConfigValueFromTomlFile } from "./config-file";
 import * as log from "./logging";
@@ -24,6 +25,7 @@ export interface ManifestSource {
   readonly newestFirst: boolean;
   readonly fallbackUrl?: string;
   readonly custom: boolean;
+  readonly authProvider?: AuthProvider;
 }
 
 const VERSIONS_MANIFEST_URL =
@@ -68,8 +70,8 @@ export interface SetupInputs {
   toolBinDir?: string;
   toolDir?: string;
   pythonDir: string;
-  githubToken: string;
   manifestSource: ManifestSource;
+  archiveAuth: AuthProvider;
   downloadFromAstralMirror: boolean;
   addProblemMatchers: boolean;
   quiet: boolean;
@@ -107,10 +109,14 @@ export function loadInputs(): SetupInputs {
   const toolBinDir = getToolBinDir(workingDirectory);
   const toolDir = getToolDir(workingDirectory);
   const pythonDir = getUvPythonDir();
-  const githubToken = core.getInput("github-token");
   const downloadFromAstralMirror =
     core.getInput("download-from-astral-mirror") === "true";
-  const manifestSource = getManifestSource(downloadFromAstralMirror);
+  const manifestFile = core.getInput("manifest-file");
+  const auth = createAuthProviders(manifestFile, {
+    archive: getAuthorization("archive-authorization"),
+    githubToken: core.getInput("github-token") || undefined,
+    manifest: getAuthorization("manifest-authorization"),
+  });
   const addProblemMatchers = core.getInput("add-problem-matchers") === "true";
   const quiet = core.getInput("quiet") === "true";
   const resolutionStrategy = getResolutionStrategy();
@@ -118,6 +124,7 @@ export function loadInputs(): SetupInputs {
   return {
     activateEnvironment,
     addProblemMatchers,
+    archiveAuth: auth.archive,
     cacheDependencyGlob,
     cacheLocalPath,
     cachePython,
@@ -126,10 +133,13 @@ export function loadInputs(): SetupInputs {
     downloadFromAstralMirror,
     enableCache,
     exportPythonArch,
-    githubToken,
     ignoreEmptyWorkdir,
     ignoreNothingToCache,
-    manifestSource,
+    manifestSource: getManifestSource(
+      manifestFile,
+      downloadFromAstralMirror,
+      auth.manifest,
+    ),
     noProject,
     pruneCache,
     pythonArch,
@@ -408,12 +418,36 @@ function resolveRelativePath(
   return hasNegation ? `!${resolvedPath}` : resolvedPath;
 }
 
-function getManifestSource(useAstralMirror: boolean): ManifestSource {
-  const manifestFile = core.getInput("manifest-file");
+function getManifestSource(
+  manifestFile: string,
+  useAstralMirror: boolean,
+  authProvider?: AuthProvider,
+): ManifestSource {
   if (manifestFile !== "") {
-    return { custom: true, newestFirst: false, url: manifestFile };
+    return {
+      authProvider,
+      custom: true,
+      newestFirst: false,
+      url: manifestFile,
+    };
   }
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
+}
+
+function getAuthorization(input: string): string | undefined {
+  const value = core.getInput(input);
+  if (!value) {
+    return undefined;
+  }
+  core.setSecret(value);
+  // Do not pass download credentials to uv or other subprocesses.
+  delete process.env[`INPUT_${input.toUpperCase()}`];
+  if (/[\r\n]/.test(value)) {
+    throw new Error(
+      `${input} must be a single HTTP Authorization header value.`,
+    );
+  }
+  return value;
 }
 
 function getResolutionStrategy(): ResolutionStrategy {

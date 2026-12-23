@@ -10,6 +10,7 @@ import type { ManifestSource } from "../../src/utils/inputs";
 
 // biome-ignore lint/suspicious/noExplicitAny: Mock requires flexible typing in tests.
 const mockFetch = jest.fn<any>();
+class HttpsRequiredError extends Error {}
 
 jest.unstable_mockModule("@actions/core", () => ({
   debug: jest.fn(),
@@ -18,6 +19,7 @@ jest.unstable_mockModule("@actions/core", () => ({
 
 jest.unstable_mockModule("../../src/utils/fetch", () => ({
   fetch: mockFetch,
+  HttpsRequiredError,
 }));
 
 const { ASTRAL_MANIFEST } = await import("../../src/utils/inputs");
@@ -99,6 +101,18 @@ describe("manifest", () => {
   });
 
   describe("fetchManifest", () => {
+    it("reports an HTTPS policy rejection without retrying", async () => {
+      const authProvider = () => undefined;
+      mockFetch.mockRejectedValue(new HttpsRequiredError());
+      await expect(
+        fetchManifest({ ...customManifest, authProvider }),
+      ).rejects.toBeInstanceOf(HttpsRequiredError);
+      expect(mockFetch).toHaveBeenCalledWith(customManifest.url, {
+        authProvider,
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
     it("fetches and parses manifest data", async () => {
       mockFetch.mockResolvedValue(
         createMockResponse(true, 200, "OK", sampleManifestResponse),
@@ -221,7 +235,7 @@ describe("manifest", () => {
       );
     });
 
-    it("reuses a custom manifest across version and artifact lookups", async () => {
+    it("returns all versions and reuses the custom manifest for artifact lookups", async () => {
       mockFetch.mockResolvedValue(
         createMockResponse(true, 200, "OK", sampleManifestResponse),
       );
@@ -236,18 +250,6 @@ describe("manifest", () => {
       expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
         "https://example.com/custom.ndjson",
       ]);
-    });
-  });
-
-  describe("getAllVersions", () => {
-    it("returns all version strings", async () => {
-      mockFetch.mockResolvedValue(
-        createMockResponse(true, 200, "OK", sampleManifestResponse),
-      );
-
-      const versions = await getAllVersions(customManifest);
-
-      expect(versions).toEqual(["0.9.26", "0.9.25"]);
     });
   });
 

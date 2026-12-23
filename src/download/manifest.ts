@@ -5,9 +5,10 @@ import {
   ASTRAL_MIRROR_PREFIX,
   GITHUB_RELEASES_PREFIX,
 } from "../utils/constants";
-import { fetch } from "../utils/fetch";
+import { fetch, HttpsRequiredError } from "../utils/fetch";
 import type { ManifestSource } from "../utils/inputs";
 import * as log from "../utils/logging";
+import type { AuthProvider } from "./auth";
 import { selectDefaultVariant } from "./variant-selection";
 
 export interface ManifestArtifact {
@@ -166,7 +167,7 @@ export function clearManifestCache(): void {
 
 async function fetchManifestResponse(source: ManifestSource) {
   try {
-    return await fetchManifestResponseFromUrl(source.url);
+    return await fetchManifestResponseFromUrl(source.url, source.authProvider);
   } catch (error) {
     if (source.fallbackUrl === undefined) {
       throw error;
@@ -174,38 +175,39 @@ async function fetchManifestResponse(source: ManifestSource) {
     log.info(
       `Failed to fetch manifest from ${source.url}, falling back to ${source.fallbackUrl}: ${(error as Error).message}`,
     );
-    return await fetchManifestResponseFromUrl(source.fallbackUrl);
+    return fetchManifestResponseFromUrl(source.fallbackUrl);
   }
 }
 
-async function fetchManifestResponseFromUrl(manifestUrl: string) {
-  let response: Awaited<ReturnType<typeof fetch>> | undefined;
-  for (let attempt = 1; attempt <= MANIFEST_FETCH_ATTEMPTS; attempt++) {
-    log.info(`Fetching manifest data from ${manifestUrl} ...`);
+async function fetchManifestResponseFromUrl(
+  manifestUrl: string,
+  authProvider?: AuthProvider,
+) {
+  log.info(`Fetching manifest data from ${manifestUrl} ...`);
+  for (let attempt = 1; ; attempt++) {
+    let response: Awaited<ReturnType<typeof fetch>>;
     try {
-      response = await fetch(manifestUrl, {});
-      break;
+      response = await fetch(manifestUrl, { authProvider });
     } catch (error) {
-      if (attempt >= MANIFEST_FETCH_ATTEMPTS) {
+      if (
+        error instanceof HttpsRequiredError ||
+        attempt >= MANIFEST_FETCH_ATTEMPTS
+      ) {
         throw error;
       }
       const delayMs = 1_000 * 2 ** (attempt - 1);
       log.info(`Manifest fetch failed; retrying in ${delayMs}ms ...`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
+      continue;
     }
-  }
 
-  if (response === undefined) {
-    throw new Error("Manifest fetch attempts exhausted.");
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch manifest data: ${response.status} ${response.statusText}`,
+      );
+    }
+    return response;
   }
-
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch manifest data: ${response.status} ${response.statusText}`,
-    );
-  }
-
-  return response;
 }
 
 async function findManifestVersion(

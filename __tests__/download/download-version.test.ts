@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import * as semver from "semver";
+import { createAuthProviders } from "../../src/download/auth";
 import type { ManifestSource } from "../../src/utils/inputs";
 
 const customManifest: ManifestSource = {
@@ -271,6 +272,13 @@ describe("download-version", () => {
     const mirrorUrl =
       "https://releases.astral.sh/github/uv/releases/download/0.9.26/uv-x86_64-unknown-linux-gnu.tar.gz";
     const customUrl = "https://example.com/uv.tar.gz";
+    const { archive } = createAuthProviders(
+      "https://releases.astral.sh/custom.ndjson",
+      {
+        archive: "Bearer archive",
+        githubToken: "token",
+      },
+    );
 
     function install(
       downloadUrl: string,
@@ -288,9 +296,16 @@ describe("download-version", () => {
           fallbackUrl,
         },
         checksum,
-        "token",
+        archive,
       );
     }
+
+    it("rejects HTTP archives before starting the download", async () => {
+      await expect(install("http://example.com/uv.tar.gz")).rejects.toThrow(
+        "must use HTTPS",
+      );
+      expect(mockDownloadTool).not.toHaveBeenCalled();
+    });
 
     it("passes the explicit and fallback checksums to verification", async () => {
       await install(customUrl, "user-checksum");
@@ -305,49 +320,23 @@ describe("download-version", () => {
       );
     });
 
-    it("only downloads from the primary URL on success", async () => {
+    it("downloads from the mirror without credentials or a second request", async () => {
       await install(mirrorUrl, undefined, githubUrl);
 
-      expect(mockDownloadTool).toHaveBeenCalledTimes(1);
-      expect(mockDownloadTool).toHaveBeenCalledWith(
-        mirrorUrl,
-        undefined,
-        undefined,
-      );
+      expect(mockDownloadTool.mock.calls).toEqual([
+        [mirrorUrl, undefined, undefined],
+      ]);
     });
 
-    it.each([customUrl, "https://github.com.evil.test/uv.tar.gz"])(
-      "does not send the token to %s",
-      async (url) => {
-        await install(url);
-        expect(mockDownloadTool).toHaveBeenCalledWith(
-          url,
-          undefined,
-          undefined,
-        );
-      },
-    );
-
     it("falls back to GitHub Releases when the mirror fails", async () => {
-      mockDownloadTool
-        .mockRejectedValueOnce(new Error("mirror unavailable"))
-        .mockResolvedValueOnce("/tmp/downloaded");
+      mockDownloadTool.mockRejectedValueOnce(new Error("mirror unavailable"));
 
       await install(mirrorUrl, undefined, githubUrl);
 
-      expect(mockDownloadTool).toHaveBeenCalledTimes(2);
-      expect(mockDownloadTool).toHaveBeenNthCalledWith(
-        1,
-        mirrorUrl,
-        undefined,
-        undefined,
-      );
-      expect(mockDownloadTool).toHaveBeenNthCalledWith(
-        2,
-        githubUrl,
-        undefined,
-        "token",
-      );
+      expect(mockDownloadTool.mock.calls).toEqual([
+        [mirrorUrl, undefined, undefined],
+        [githubUrl, undefined, "token"],
+      ]);
       expect(mockWarning).toHaveBeenCalledWith(
         "Failed to download from mirror, falling back to GitHub Releases: mirror unavailable",
       );
@@ -361,15 +350,16 @@ describe("download-version", () => {
       expect(mockDownloadTool).toHaveBeenCalledTimes(1);
     });
 
-    it("downloads directly from GitHub when given a GitHub URL", async () => {
-      await install(githubUrl);
+    it.each([
+      [mirrorUrl, "Bearer archive"],
+      [githubUrl, "token"],
+      [customUrl, undefined],
+    ] as const)("downloads directly from %s", async (url, authorization) => {
+      await install(url);
 
-      expect(mockDownloadTool).toHaveBeenCalledWith(
-        githubUrl,
-        undefined,
-        "token",
-      );
-      expect(mockDownloadTool).toHaveBeenCalledTimes(1);
+      expect(mockDownloadTool.mock.calls).toEqual([
+        [url, undefined, authorization],
+      ]);
     });
   });
 });
