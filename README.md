@@ -127,7 +127,8 @@ Have a look under [Advanced Configuration](#advanced-configuration) for detailed
     # URL to a custom manifest file in the astral-sh/versions format
     manifest-file: ""
 
-    # Use the Astral mirror for the default version manifest and uv release archives
+    # Use the Astral mirror for the default version manifest and uv release archives.
+    # Archive downloads switch to GitHub Releases after 60 seconds without progress.
     download-from-astral-mirror: "true"
 
     # Add problem matchers

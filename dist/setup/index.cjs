@@ -22574,7 +22574,7 @@ var require_dist3 = __commonJS({
     var agent_base_1 = require_dist();
     var url_1 = require("url");
     var debug3 = (0, debug_1.default)("http-proxy-agent");
-    var HttpProxyAgent2 = class extends agent_base_1.Agent {
+    var HttpProxyAgent3 = class extends agent_base_1.Agent {
       constructor(proxy, opts) {
         super(opts);
         this.proxy = typeof proxy === "string" ? new url_1.URL(proxy) : proxy;
@@ -22646,8 +22646,8 @@ var require_dist3 = __commonJS({
         return socket;
       }
     };
-    HttpProxyAgent2.protocols = ["http", "https"];
-    exports2.HttpProxyAgent = HttpProxyAgent2;
+    HttpProxyAgent3.protocols = ["http", "https"];
+    exports2.HttpProxyAgent = HttpProxyAgent3;
     function omit(obj, ...keys) {
       const ret = {};
       let key;
@@ -44120,7 +44120,7 @@ var require_snapshot_utils = __commonJS({
 var require_snapshot_recorder = __commonJS({
   "node_modules/undici/lib/mock/snapshot-recorder.js"(exports2, module2) {
     "use strict";
-    var { writeFile: writeFile2, readFile, mkdir: mkdir2 } = require("node:fs/promises");
+    var { writeFile: writeFile2, readFile, mkdir: mkdir3 } = require("node:fs/promises");
     var { dirname: dirname7, resolve: resolve3 } = require("node:path");
     var { setTimeout: setTimeout3, clearTimeout: clearTimeout2 } = require("node:timers");
     var { InvalidArgumentError, UndiciError } = require_errors2();
@@ -44367,7 +44367,7 @@ var require_snapshot_recorder = __commonJS({
           throw new InvalidArgumentError("Snapshot path is required");
         }
         const resolvedPath = resolve3(path18);
-        await mkdir2(dirname7(resolvedPath), { recursive: true });
+        await mkdir3(dirname7(resolvedPath), { recursive: true });
         const data = Array.from(this.#snapshots.entries()).map(([hash, snapshot2]) => ({
           hash,
           snapshot: snapshot2
@@ -93988,10 +93988,10 @@ var Minimatch2 = class {
       }
       return filtered.join("/");
     }).join("|");
-    const [open2, close] = set.length > 1 ? ["(?:", ")"] : ["", ""];
-    re = "^" + open2 + re + close + "$";
+    const [open3, close] = set.length > 1 ? ["(?:", ")"] : ["", ""];
+    re = "^" + open3 + re + close + "$";
     if (this.partial) {
-      re = "^(?:\\/|" + open2 + re.slice(1, -1) + close + ")$";
+      re = "^(?:\\/|" + open3 + re.slice(1, -1) + close + ")$";
     }
     if (this.negate)
       re = "^(?!" + re + ").+$";
@@ -101212,6 +101212,94 @@ async function validateFileCheckSum(filePath, expected) {
   });
 }
 
+// src/download/mirror.ts
+var import_node_crypto4 = require("node:crypto");
+var import_promises2 = require("node:fs/promises");
+var import_node_path2 = require("node:path");
+var import_promises3 = require("node:stream/promises");
+var import_promises4 = require("node:timers/promises");
+var import_undici2 = __toESM(require_undici2(), 1);
+var MIRROR_TIMEOUT_MS = 6e4;
+var MAX_REDIRECTS = 50;
+function shouldRetryMirror(error2) {
+  if (error2 instanceof HTTPError) {
+    const status = error2.httpStatusCode;
+    return status === 408 || status === 429 || status !== void 0 && status >= 500;
+  }
+  return !(error2 instanceof import_undici2.errors.ConnectTimeoutError || error2 instanceof import_undici2.errors.HeadersTimeoutError || error2 instanceof import_undici2.errors.BodyTimeoutError);
+}
+async function downloadFromMirror(url2) {
+  const temp = process.env.RUNNER_TEMP;
+  if (!temp) {
+    throw new Error("Expected RUNNER_TEMP to be defined");
+  }
+  await (0, import_promises2.mkdir)(temp, { recursive: true });
+  for (let attempt = 1; ; attempt++) {
+    const destination = (0, import_node_path2.join)(temp, (0, import_node_crypto4.randomUUID)());
+    let file;
+    try {
+      file = await (0, import_promises2.open)(destination, "wx");
+      await downloadArchive(new URL(url2), file);
+      return destination;
+    } catch (error2) {
+      if (file) {
+        await file.close().catch((err) => debug2(`Failed to close ${destination}: ${err}`));
+        await rmRF(destination).catch(
+          (err) => debug2(`Failed to remove ${destination}: ${err}`)
+        );
+      }
+      if (attempt >= 3 || !shouldRetryMirror(error2)) {
+        throw error2;
+      }
+      const seconds = (0, import_node_crypto4.randomInt)(10, 21);
+      info2(`Retrying the mirror download in ${seconds} seconds...`);
+      await (0, import_promises4.setTimeout)(seconds * 1e3);
+    }
+  }
+}
+function createDispatcher(url2) {
+  const proxy = getProxyUrl(url2);
+  if (!proxy?.hostname) {
+    return new import_undici2.Agent({ allowH2: false, connectTimeout: MIRROR_TIMEOUT_MS });
+  }
+  const token = proxy.username || proxy.password ? `Basic ${Buffer.from(`${proxy.username}:${proxy.password}`).toString("base64")}` : void 0;
+  return new import_undici2.ProxyAgent({
+    allowH2: false,
+    // Bound the proxy's CONNECT response as well as the archive request.
+    clientFactory: (origin, opts) => new import_undici2.Pool(origin, { ...opts, headersTimeout: MIRROR_TIMEOUT_MS }),
+    connectTimeout: MIRROR_TIMEOUT_MS,
+    // The proxy negotiates its own protocol before it can tunnel the request.
+    proxyTls: { allowH2: false },
+    token,
+    uri: proxy.origin
+  });
+}
+async function downloadArchive(url2, file) {
+  for (let redirects = 0; ; redirects++) {
+    const dispatcher = createDispatcher(url2);
+    try {
+      const { statusCode, headers, body: body2 } = await (0, import_undici2.request)(url2, {
+        bodyTimeout: MIRROR_TIMEOUT_MS,
+        dispatcher,
+        headers: { "user-agent": "actions/tool-cache" },
+        headersTimeout: MIRROR_TIMEOUT_MS
+      });
+      if (statusCode === 200) {
+        await (0, import_promises3.pipeline)(body2, file.createWriteStream());
+        return;
+      }
+      await body2[Symbol.asyncDispose]();
+      const next = typeof headers.location === "string" ? URL.parse(headers.location) : null;
+      if (![301, 302, 303, 307, 308].includes(statusCode) || redirects >= MAX_REDIRECTS || next?.protocol !== "https:" || next.username || next.password) {
+        throw new HTTPError(statusCode);
+      }
+      url2 = next;
+    } finally {
+      await dispatcher.destroy();
+    }
+  }
+}
+
 // src/download/download-version.ts
 function getIntrinsicChecksum(key, providedChecksum) {
   const checksum = providedChecksum || KNOWN_CHECKSUMS[key];
@@ -101237,18 +101325,34 @@ function tryGetFromToolCache(arch3, version3, toolCacheName = TOOL_CACHE_NAME) {
   return { installedPath, version: resolvedVersion };
 }
 async function downloadVersion(platform2, arch3, version3, artifact, checksum, githubToken, toolCacheName = TOOL_CACHE_NAME) {
-  function download(downloadUrl) {
-    return downloadArtifact(
+  async function download(downloadUrl) {
+    info2(`Downloading uv from "${downloadUrl}" ...`);
+    const fromMirror = artifact.fallbackUrl !== void 0 && downloadUrl === artifact.downloadUrl;
+    const downloadPath = fromMirror ? await downloadFromMirror(downloadUrl) : await downloadTool(
       downloadUrl,
-      `uv-${arch3}-${platform2}`,
-      platform2,
-      arch3,
-      version3,
-      checksum,
-      artifact.checksum,
-      githubTokenForUrl(downloadUrl, githubToken),
-      toolCacheName
+      void 0,
+      githubTokenForUrl(downloadUrl, githubToken)
     );
+    await validateChecksum(
+      checksum,
+      downloadPath,
+      arch3,
+      platform2,
+      version3,
+      artifact.checksum
+    );
+    const uvDir = await extractArchive(
+      downloadPath,
+      `uv-${arch3}-${platform2}`,
+      platform2
+    );
+    const cachedToolDir = await cacheDir(
+      uvDir,
+      toolCacheName,
+      version3,
+      arch3
+    );
+    return { cachedToolDir, version: version3 };
   }
   try {
     return await download(artifact.downloadUrl);
@@ -101269,25 +101373,10 @@ function githubTokenForUrl(downloadUrl, githubToken) {
     return void 0;
   }
 }
-async function downloadArtifact(downloadUrl, artifactName, platform2, arch3, version3, checksum, manifestChecksum, githubToken, toolCacheName) {
-  info2(`Downloading uv from "${downloadUrl}" ...`);
-  const downloadPath = await downloadTool(
-    downloadUrl,
-    void 0,
-    githubToken
-  );
-  await validateChecksum(
-    checksum,
-    downloadPath,
-    arch3,
-    platform2,
-    version3,
-    manifestChecksum
-  );
-  let uvDir;
+async function extractArchive(downloadPath, artifactName, platform2) {
   if (platform2 === "pc-windows-msvc") {
     try {
-      uvDir = await extractTar2(downloadPath, void 0, "x");
+      return await extractTar2(downloadPath, void 0, "x");
     } catch (err) {
       info2(
         `Extracting with tar failed, falling back to zip extraction: ${err.message}`
@@ -101295,14 +101384,11 @@ async function downloadArtifact(downloadUrl, artifactName, platform2, arch3, ver
       const extension = getExtension(platform2);
       const fullPathWithExtension = `${downloadPath}${extension}`;
       await import_node_fs3.promises.copyFile(downloadPath, fullPathWithExtension);
-      uvDir = await extractZip(fullPathWithExtension);
+      return extractZip(fullPathWithExtension);
     }
-  } else {
-    const extractedDir = await extractTar2(downloadPath);
-    uvDir = path14.join(extractedDir, artifactName);
   }
-  const cachedToolDir = await cacheDir(uvDir, toolCacheName, version3, arch3);
-  return { cachedToolDir, version: version3 };
+  const extractedDir = await extractTar2(downloadPath);
+  return path14.join(extractedDir, artifactName);
 }
 function getExtension(platform2) {
   return platform2 === "pc-windows-msvc" ? ".zip" : ".tar.gz";
@@ -101313,13 +101399,13 @@ var import_node_readline = require("node:readline");
 var import_node_stream5 = require("node:stream");
 
 // src/utils/fetch.ts
-var import_undici2 = __toESM(require_undici2(), 1);
+var import_undici3 = __toESM(require_undici2(), 1);
 var fetch = async (url2, opts) => {
   const timeoutSignal = AbortSignal.timeout(5e3);
   const existingSignal = opts.signal;
   const mergedSignal = existingSignal ? AbortSignal.any([timeoutSignal, existingSignal]) : timeoutSignal;
-  return await (0, import_undici2.fetch)(url2, {
-    dispatcher: new import_undici2.EnvHttpProxyAgent(),
+  return await (0, import_undici3.fetch)(url2, {
+    dispatcher: new import_undici3.EnvHttpProxyAgent(),
     ...opts,
     signal: mergedSignal
   });
@@ -101572,7 +101658,7 @@ function isRecord(value) {
 
 // src/utils/inputs.ts
 var import_node_fs6 = __toESM(require("node:fs"), 1);
-var import_node_path2 = __toESM(require("node:path"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
 
 // src/version/tool-versions-file.ts
 var import_node_fs4 = __toESM(require("node:fs"), 1);
@@ -102469,7 +102555,7 @@ function getToolBinDir(workingDirectory) {
   }
   if (process.platform === "win32") {
     if (process.env.RUNNER_TEMP !== void 0) {
-      return `${process.env.RUNNER_TEMP}${import_node_path2.default.sep}uv-tool-bin-dir`;
+      return `${process.env.RUNNER_TEMP}${import_node_path3.default.sep}uv-tool-bin-dir`;
     }
     throw Error(
       "Could not determine UV_TOOL_BIN_DIR. Please make sure RUNNER_TEMP is set or provide the tool-bin-dir input"
@@ -102485,7 +102571,7 @@ function getToolDir(workingDirectory) {
   }
   if (process.platform === "win32") {
     if (process.env.RUNNER_TEMP !== void 0) {
-      return `${process.env.RUNNER_TEMP}${import_node_path2.default.sep}uv-tool-dir`;
+      return `${process.env.RUNNER_TEMP}${import_node_path3.default.sep}uv-tool-dir`;
     }
     throw Error(
       "Could not determine UV_TOOL_DIR. Please make sure RUNNER_TEMP is set or provide the tool-dir input"
@@ -102517,7 +102603,7 @@ function getCacheLocalPath(workingDirectory, versionFile, enableCache) {
     if (process.env.RUNNER_ENVIRONMENT === "github-hosted") {
       if (process.env.RUNNER_TEMP !== void 0) {
         return {
-          path: `${process.env.RUNNER_TEMP}${import_node_path2.default.sep}setup-uv-cache`,
+          path: `${process.env.RUNNER_TEMP}${import_node_path3.default.sep}setup-uv-cache`,
           source: 3 /* Default */
         };
       }
@@ -102527,12 +102613,12 @@ function getCacheLocalPath(workingDirectory, versionFile, enableCache) {
     }
     if (process.platform === "win32") {
       return {
-        path: `${process.env.APPDATA}${import_node_path2.default.sep}uv${import_node_path2.default.sep}cache`,
+        path: `${process.env.APPDATA}${import_node_path3.default.sep}uv${import_node_path3.default.sep}cache`,
         source: 3 /* Default */
       };
     }
     return {
-      path: `${process.env.HOME}${import_node_path2.default.sep}.cache${import_node_path2.default.sep}uv`,
+      path: `${process.env.HOME}${import_node_path3.default.sep}.cache${import_node_path3.default.sep}uv`,
       source: 3 /* Default */
     };
   }
@@ -102563,12 +102649,12 @@ function getUvPythonDir() {
   }
   if (process.env.RUNNER_ENVIRONMENT !== "github-hosted") {
     if (process.platform === "win32") {
-      return `${process.env.APPDATA}${import_node_path2.default.sep}uv${import_node_path2.default.sep}python`;
+      return `${process.env.APPDATA}${import_node_path3.default.sep}uv${import_node_path3.default.sep}python`;
     }
-    return `${process.env.HOME}${import_node_path2.default.sep}.local${import_node_path2.default.sep}share${import_node_path2.default.sep}uv${import_node_path2.default.sep}python`;
+    return `${process.env.HOME}${import_node_path3.default.sep}.local${import_node_path3.default.sep}share${import_node_path3.default.sep}uv${import_node_path3.default.sep}python`;
   }
   if (process.env.RUNNER_TEMP !== void 0) {
-    return `${process.env.RUNNER_TEMP}${import_node_path2.default.sep}uv-python-dir`;
+    return `${process.env.RUNNER_TEMP}${import_node_path3.default.sep}uv-python-dir`;
   }
   throw Error(
     "Could not determine UV_PYTHON_INSTALL_DIR. Please make sure RUNNER_TEMP is set or provide the UV_PYTHON_INSTALL_DIR environment variable"
@@ -102588,10 +102674,10 @@ function expandTilde(input) {
   return input;
 }
 function normalizePath(inputPath) {
-  const normalized = import_node_path2.default.normalize(inputPath);
-  const root = import_node_path2.default.parse(normalized).root;
+  const normalized = import_node_path3.default.normalize(inputPath);
+  const root = import_node_path3.default.parse(normalized).root;
   let trimmed = normalized;
-  while (trimmed.length > root.length && trimmed.endsWith(import_node_path2.default.sep)) {
+  while (trimmed.length > root.length && trimmed.endsWith(import_node_path3.default.sep)) {
     trimmed = trimmed.slice(0, -1);
   }
   return trimmed;
@@ -102599,7 +102685,7 @@ function normalizePath(inputPath) {
 function resolveRelativePath(workingDirectory, inputPath) {
   const hasNegation = inputPath.startsWith("!");
   const pathWithoutNegation = hasNegation ? inputPath.substring(1) : inputPath;
-  const resolvedPath = import_node_path2.default.resolve(workingDirectory, pathWithoutNegation);
+  const resolvedPath = import_node_path3.default.resolve(workingDirectory, pathWithoutNegation);
   debug(
     `Resolving relative path ${inputPath} to ${hasNegation ? "!" : ""}${resolvedPath}`
   );

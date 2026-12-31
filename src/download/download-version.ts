@@ -8,6 +8,7 @@ import type { Architecture, Platform } from "../utils/platforms";
 import { validateChecksum } from "./checksum/checksum";
 import { KNOWN_CHECKSUMS } from "./checksum/known-checksums";
 import type { ArtifactResult } from "./manifest";
+import { downloadFromMirror } from "./mirror";
 
 export function getIntrinsicChecksum(
   key: string,
@@ -50,18 +51,40 @@ export async function downloadVersion(
   githubToken: string,
   toolCacheName = TOOL_CACHE_NAME,
 ): Promise<{ version: string; cachedToolDir: string }> {
-  function download(downloadUrl: string) {
-    return downloadArtifact(
-      downloadUrl,
+  async function download(downloadUrl: string) {
+    log.info(`Downloading uv from "${downloadUrl}" ...`);
+    const fromMirror =
+      artifact.fallbackUrl !== undefined &&
+      downloadUrl === artifact.downloadUrl;
+    const downloadPath = fromMirror
+      ? await downloadFromMirror(downloadUrl)
+      : await tc.downloadTool(
+          downloadUrl,
+          undefined,
+          githubTokenForUrl(downloadUrl, githubToken),
+        );
+
+    await validateChecksum(
+      checksum,
+      downloadPath,
+      arch,
+      platform,
+      version,
+      artifact.checksum,
+    );
+
+    const uvDir = await extractArchive(
+      downloadPath,
       `uv-${arch}-${platform}`,
       platform,
-      arch,
-      version,
-      checksum,
-      artifact.checksum,
-      githubTokenForUrl(downloadUrl, githubToken),
-      toolCacheName,
     );
+    const cachedToolDir = await tc.cacheDir(
+      uvDir,
+      toolCacheName,
+      version,
+      arch,
+    );
+    return { cachedToolDir, version };
   }
 
   try {
@@ -92,39 +115,17 @@ function githubTokenForUrl(
   }
 }
 
-async function downloadArtifact(
-  downloadUrl: string,
+async function extractArchive(
+  downloadPath: string,
   artifactName: string,
   platform: Platform,
-  arch: Architecture,
-  version: string,
-  checksum: string | undefined,
-  manifestChecksum: string | undefined,
-  githubToken: string | undefined,
-  toolCacheName: string,
-): Promise<{ version: string; cachedToolDir: string }> {
-  log.info(`Downloading uv from "${downloadUrl}" ...`);
-  const downloadPath = await tc.downloadTool(
-    downloadUrl,
-    undefined,
-    githubToken,
-  );
-  await validateChecksum(
-    checksum,
-    downloadPath,
-    arch,
-    platform,
-    version,
-    manifestChecksum,
-  );
-
-  let uvDir: string;
+): Promise<string> {
   if (platform === "pc-windows-msvc") {
     // On windows extracting the zip does not create an intermediate directory.
     try {
       // Try tar first as it's much faster, but only bsdtar supports zip files,
       // so this may fail if another tar, like gnu tar, ends up being used.
-      uvDir = await tc.extractTar(downloadPath, undefined, "x");
+      return await tc.extractTar(downloadPath, undefined, "x");
     } catch (err) {
       log.info(
         `Extracting with tar failed, falling back to zip extraction: ${(err as Error).message}`,
@@ -132,15 +133,12 @@ async function downloadArtifact(
       const extension = getExtension(platform);
       const fullPathWithExtension = `${downloadPath}${extension}`;
       await fs.copyFile(downloadPath, fullPathWithExtension);
-      uvDir = await tc.extractZip(fullPathWithExtension);
+      return tc.extractZip(fullPathWithExtension);
     }
-  } else {
-    const extractedDir = await tc.extractTar(downloadPath);
-    uvDir = path.join(extractedDir, artifactName);
   }
 
-  const cachedToolDir = await tc.cacheDir(uvDir, toolCacheName, version, arch);
-  return { cachedToolDir, version };
+  const extractedDir = await tc.extractTar(downloadPath);
+  return path.join(extractedDir, artifactName);
 }
 
 function getExtension(platform: Platform): string {
