@@ -54,6 +54,11 @@ By default, this action fetches version metadata and uv archives from the Astral
 If a manifest request fails, it falls back to `raw.githubusercontent.com`. If an archive download
 fails, it falls back to GitHub Releases.
 
+For uv archives from the mirror, the action allows 60 seconds to connect, 60 seconds to receive
+response headers and 60 seconds between chunks. If any of these waits times out, the action
+switches to GitHub Releases. A download can take longer than a minute as long as data keeps
+arriving. If your proxy buffers downloads, make sure the runner can also reach GitHub Releases.
+
 You can provide a token via `github-token` to authenticate GitHub Releases downloads. The token
 is not sent to the Astral mirror or used for manifest requests. By default, the `GITHUB_TOKEN`
 secret is used, which is automatically provided by GitHub Actions.

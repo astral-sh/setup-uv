@@ -87,7 +87,7 @@ inputs:
     description: "URL to a custom manifest file in the astral-sh/versions format."
     required: false
   download-from-astral-mirror:
-    description: "Use the Astral mirror for the default version manifest and uv release archives."
+    description: "Use the Astral mirror for the default version manifest and uv release archives. Archive downloads fall back to GitHub Releases after 60 seconds without progress."
     default: "true"
   add-problem-matchers:
     description: "Add problem matchers."

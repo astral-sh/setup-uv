@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import * as semver from "semver";
+import type { validateChecksum } from "../../src/download/checksum/checksum";
 import type { ManifestSource } from "../../src/utils/inputs";
 
 const customManifest: ManifestSource = {
@@ -51,11 +52,16 @@ jest.unstable_mockModule("../../src/download/manifest", () => ({
   getFirstVersion: mockGetLatestVersion,
 }));
 
-// biome-ignore lint/suspicious/noExplicitAny: Mock requires flexible typing in tests.
-const mockValidateChecksum = jest.fn<any>();
+const mockValidateChecksum = jest.fn<typeof validateChecksum>();
 
 jest.unstable_mockModule("../../src/download/checksum/checksum", () => ({
   validateChecksum: mockValidateChecksum,
+}));
+
+const mockDownloadFromMirror = jest.fn<(url: string) => Promise<string>>();
+
+jest.unstable_mockModule("../../src/download/mirror", () => ({
+  downloadFromMirror: mockDownloadFromMirror,
 }));
 
 const mockGetLatestKnownVersion = jest.fn(() => "0.9.25");
@@ -73,6 +79,7 @@ describe("download-version", () => {
     mockInfo.mockReset();
     mockWarning.mockReset();
     mockDownloadTool.mockReset();
+    mockDownloadFromMirror.mockReset();
     mockExtractTar.mockReset();
     mockExtractZip.mockReset();
     mockCacheDir.mockReset();
@@ -83,6 +90,7 @@ describe("download-version", () => {
     mockGetLatestKnownVersion.mockClear();
 
     mockDownloadTool.mockResolvedValue("/tmp/downloaded");
+    mockDownloadFromMirror.mockResolvedValue("/tmp/mirror");
     mockExtractTar.mockResolvedValue("/tmp/extracted");
     mockExtractZip.mockResolvedValue("/tmp/extracted");
     mockCacheDir.mockResolvedValue("/tmp/cached");
@@ -276,6 +284,7 @@ describe("download-version", () => {
       downloadUrl: string,
       checksum?: string,
       fallbackUrl?: string,
+      toolCacheName?: string,
     ) {
       return downloadVersion(
         "unknown-linux-gnu",
@@ -289,6 +298,7 @@ describe("download-version", () => {
         },
         checksum,
         "token",
+        toolCacheName,
       );
     }
 
@@ -308,11 +318,15 @@ describe("download-version", () => {
     it("only downloads from the primary URL on success", async () => {
       await install(mirrorUrl, undefined, githubUrl);
 
-      expect(mockDownloadTool).toHaveBeenCalledTimes(1);
-      expect(mockDownloadTool).toHaveBeenCalledWith(
-        mirrorUrl,
+      expect(mockDownloadFromMirror).toHaveBeenCalledWith(mirrorUrl);
+      expect(mockDownloadTool).not.toHaveBeenCalled();
+      expect(mockValidateChecksum).toHaveBeenCalledWith(
         undefined,
-        undefined,
+        "/tmp/mirror",
+        "x86_64",
+        "unknown-linux-gnu",
+        "0.9.26",
+        "manifest-checksum",
       );
     });
 
@@ -329,28 +343,58 @@ describe("download-version", () => {
     );
 
     it("falls back to GitHub Releases when the mirror fails", async () => {
-      mockDownloadTool
-        .mockRejectedValueOnce(new Error("mirror unavailable"))
-        .mockResolvedValueOnce("/tmp/downloaded");
-
-      await install(mirrorUrl, undefined, githubUrl);
-
-      expect(mockDownloadTool).toHaveBeenCalledTimes(2);
-      expect(mockDownloadTool).toHaveBeenNthCalledWith(
-        1,
-        mirrorUrl,
-        undefined,
-        undefined,
+      mockDownloadFromMirror.mockRejectedValueOnce(
+        new Error("mirror unavailable"),
       );
-      expect(mockDownloadTool).toHaveBeenNthCalledWith(
-        2,
+
+      const cacheName = "uv-user-checksum";
+      const result = await install(
+        mirrorUrl,
+        "user-checksum",
+        githubUrl,
+        cacheName,
+      );
+
+      expect(mockDownloadFromMirror).toHaveBeenCalledTimes(1);
+      expect(mockDownloadTool).toHaveBeenCalledTimes(1);
+      expect(mockDownloadTool).toHaveBeenCalledWith(
         githubUrl,
         undefined,
         "token",
       );
+      expect(mockValidateChecksum).toHaveBeenCalledWith(
+        "user-checksum",
+        "/tmp/downloaded",
+        "x86_64",
+        "unknown-linux-gnu",
+        "0.9.26",
+        "manifest-checksum",
+      );
+      expect(mockCacheDir).toHaveBeenCalledWith(
+        expect.any(String),
+        cacheName,
+        "0.9.26",
+        "x86_64",
+      );
+      expect(result.cachedToolDir).toBe("/tmp/cached");
       expect(mockWarning).toHaveBeenCalledWith(
         "Failed to download from mirror, falling back to GitHub Releases: mirror unavailable",
       );
+    });
+
+    it("does not install an invalid fallback archive", async () => {
+      mockDownloadFromMirror.mockRejectedValueOnce(new Error("mirror timeout"));
+      mockValidateChecksum.mockRejectedValueOnce(
+        new Error("checksum mismatch"),
+      );
+
+      await expect(install(mirrorUrl, undefined, githubUrl)).rejects.toThrow(
+        "checksum mismatch",
+      );
+
+      expect(mockDownloadTool).toHaveBeenCalledTimes(1);
+      expect(mockExtractTar).not.toHaveBeenCalled();
+      expect(mockCacheDir).not.toHaveBeenCalled();
     });
 
     it("does not fall back for non-GitHub URLs", async () => {
