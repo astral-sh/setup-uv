@@ -5,6 +5,7 @@ import * as tc from "@actions/tool-cache";
 import { TOOL_CACHE_NAME } from "../utils/constants";
 import * as log from "../utils/logging";
 import type { Architecture, Platform } from "../utils/platforms";
+import type { AuthProvider } from "./auth";
 import { validateChecksum } from "./checksum/checksum";
 import { KNOWN_CHECKSUMS } from "./checksum/known-checksums";
 import type { ArtifactResult } from "./manifest";
@@ -47,102 +48,65 @@ export async function downloadVersion(
   version: string,
   artifact: ArtifactResult,
   checksum: string | undefined,
-  githubToken: string,
+  archiveAuth: AuthProvider,
   toolCacheName = TOOL_CACHE_NAME,
 ): Promise<{ version: string; cachedToolDir: string }> {
-  function download(downloadUrl: string) {
-    return downloadArtifact(
-      downloadUrl,
-      `uv-${arch}-${platform}`,
-      platform,
-      arch,
-      version,
+  const install = async (url: string, auth?: AuthProvider) => {
+    log.info(`Downloading uv from "${url}" ...`);
+    const downloadPath = await tc.downloadTool(url, undefined, auth?.(url));
+    await validateChecksum(
       checksum,
+      downloadPath,
+      arch,
+      platform,
+      version,
       artifact.checksum,
-      githubTokenForUrl(downloadUrl, githubToken),
-      toolCacheName,
     );
+    const uvDir = await extractArchive(downloadPath, platform, arch);
+    const cachedToolDir = await tc.cacheDir(
+      uvDir,
+      toolCacheName,
+      version,
+      arch,
+    );
+    return { cachedToolDir, version };
+  };
+
+  if (artifact.fallbackUrl === undefined) {
+    return install(artifact.downloadUrl, archiveAuth);
   }
 
   try {
-    return await download(artifact.downloadUrl);
+    return await install(artifact.downloadUrl);
   } catch (err) {
-    if (artifact.fallbackUrl === undefined) {
-      throw err;
-    }
-
     log.warning(
       `Failed to download from mirror, falling back to GitHub Releases: ${(err as Error).message}`,
     );
-
-    return await download(artifact.fallbackUrl);
+    return install(artifact.fallbackUrl, archiveAuth);
   }
 }
 
-function githubTokenForUrl(
-  downloadUrl: string,
-  githubToken: string,
-): string | undefined {
-  try {
-    return new URL(downloadUrl).origin === "https://github.com"
-      ? githubToken
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function downloadArtifact(
-  downloadUrl: string,
-  artifactName: string,
+async function extractArchive(
+  downloadPath: string,
   platform: Platform,
   arch: Architecture,
-  version: string,
-  checksum: string | undefined,
-  manifestChecksum: string | undefined,
-  githubToken: string | undefined,
-  toolCacheName: string,
-): Promise<{ version: string; cachedToolDir: string }> {
-  log.info(`Downloading uv from "${downloadUrl}" ...`);
-  const downloadPath = await tc.downloadTool(
-    downloadUrl,
-    undefined,
-    githubToken,
-  );
-  await validateChecksum(
-    checksum,
-    downloadPath,
-    arch,
-    platform,
-    version,
-    manifestChecksum,
-  );
-
-  let uvDir: string;
+): Promise<string> {
   if (platform === "pc-windows-msvc") {
     // On windows extracting the zip does not create an intermediate directory.
     try {
       // Try tar first as it's much faster, but only bsdtar supports zip files,
       // so this may fail if another tar, like gnu tar, ends up being used.
-      uvDir = await tc.extractTar(downloadPath, undefined, "x");
+      return await tc.extractTar(downloadPath, undefined, "x");
     } catch (err) {
       log.info(
         `Extracting with tar failed, falling back to zip extraction: ${(err as Error).message}`,
       );
-      const extension = getExtension(platform);
-      const fullPathWithExtension = `${downloadPath}${extension}`;
-      await fs.copyFile(downloadPath, fullPathWithExtension);
-      uvDir = await tc.extractZip(fullPathWithExtension);
+      const zipPath = `${downloadPath}.zip`;
+      await fs.copyFile(downloadPath, zipPath);
+      return tc.extractZip(zipPath);
     }
-  } else {
-    const extractedDir = await tc.extractTar(downloadPath);
-    uvDir = path.join(extractedDir, artifactName);
   }
 
-  const cachedToolDir = await tc.cacheDir(uvDir, toolCacheName, version, arch);
-  return { cachedToolDir, version };
-}
-
-function getExtension(platform: Platform): string {
-  return platform === "pc-windows-msvc" ? ".zip" : ".tar.gz";
+  const extractedDir = await tc.extractTar(downloadPath);
+  return path.join(extractedDir, `uv-${arch}-${platform}`);
 }

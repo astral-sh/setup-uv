@@ -86,6 +86,9 @@ inputs:
   manifest-file:
     description: "URL to a custom manifest file in the astral-sh/versions format."
     required: false
+  authorization:
+    description: "Token for the custom manifest and same-origin uv archives (HTTPS only). Omit the Bearer prefix."
+    required: false
   download-from-astral-mirror:
     description: "Use the Astral mirror for the default version manifest and uv release archives."
     default: "true"

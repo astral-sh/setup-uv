@@ -28,6 +28,7 @@ const mockGetBooleanInput = jest.fn(
 );
 const mockGetInput = jest.fn((name: string) => mockInputs[name] ?? "");
 const mockInfo = jest.fn();
+const mockSetSecret = jest.fn();
 const mockWarning = jest.fn();
 
 jest.unstable_mockModule("@actions/core", () => ({
@@ -35,6 +36,7 @@ jest.unstable_mockModule("@actions/core", () => ({
   getBooleanInput: mockGetBooleanInput,
   getInput: mockGetInput,
   info: mockInfo,
+  setSecret: mockSetSecret,
   warning: mockWarning,
 }));
 
@@ -133,19 +135,50 @@ describe("loadInputs", () => {
     ],
   ])("selects the official source when the mirror is %s", (mirror, source) => {
     mockInputs["download-from-astral-mirror"] = mirror;
-    expect(loadInputs().manifestSource).toStrictEqual(source);
+    mockInputs.authorization = "private";
+    mockInputs["github-token"] = "token";
+    const inputs = loadInputs();
+    expect(inputs.manifestSource).toStrictEqual(source);
+    expect(inputs.archiveAuth(source.url)).toBeUndefined();
+    expect(inputs.archiveAuth("https://github.com")).toBe("token");
   });
 
-  it("uses an explicit manifest source even with the mirror enabled", () => {
+  it("uses a bearer token for the custom manifest and same-origin archives", () => {
     mockInputs["download-from-astral-mirror"] = "true";
     mockInputs["manifest-file"] = "https://example.com/custom.ndjson";
+    mockInputs.authorization = "private.token-123";
+    process.env.INPUT_AUTHORIZATION = mockInputs.authorization;
 
-    expect(loadInputs().manifestSource).toStrictEqual({
+    const { manifestSource, archiveAuth } = loadInputs();
+    expect(process.env.INPUT_AUTHORIZATION).toBeUndefined();
+    expect(manifestSource).toMatchObject({
       custom: true,
       newestFirst: false,
       url: "https://example.com/custom.ndjson",
     });
+    expect(manifestSource.authProvider?.(manifestSource.url)).toBe(
+      "Bearer private.token-123",
+    );
+    expect(archiveAuth("https://example.com/releases/uv.tar.gz")).toBe(
+      "Bearer private.token-123",
+    );
+    expect(mockSetSecret).toHaveBeenCalledWith("private.token-123");
   });
+
+  it.each([
+    "Basic dGVzdDp0ZXN0",
+    "Bearer private",
+    "private\r\nX-Other: value",
+  ])(
+    "rejects a formatted header without exposing its value (case %#)",
+    (value) => {
+      mockInputs["manifest-file"] = "https://example.com/custom.ndjson";
+      mockInputs.authorization = value;
+      expect(loadInputs).toThrow(
+        /^authorization must be a raw token without the Bearer prefix\.$/,
+      );
+    },
+  );
 
   it("loads require-checksums", () => {
     mockInputs["require-checksums"] = "true";
