@@ -14,10 +14,10 @@ afterEach(async () => {
   await dispatcher.close();
 });
 
-it("requires an HTTPS manifest even when only the archive needs credentials", async () => {
+it("requires HTTPS for an authenticated manifest", async () => {
   const url = "http://example.com/file";
   const authProvider = createAuthProviders(url, {
-    archive: "Bearer archive",
+    authorization: "Bearer private",
   }).manifest;
   await expect(fetch(url, { authProvider, dispatcher })).rejects.toBeInstanceOf(
     HttpsRequiredError,
@@ -35,7 +35,7 @@ it("blocks an HTTP hop later in an HTTPS redirect chain before dispatch", async 
 
   await expect(
     fetch("https://example.com/start", {
-      authProvider: () => undefined,
+      authProvider: () => "Bearer private",
       dispatcher,
     }),
   ).rejects.toBeInstanceOf(HttpsRequiredError);
@@ -43,7 +43,7 @@ it("blocks an HTTP hop later in an HTTPS redirect chain before dispatch", async 
 });
 
 it("keeps manifest authorization only on same-origin HTTPS redirects", async () => {
-  const authorization = "Basic dGVzdDp0ZXN0";
+  const authorization = "Bearer private";
   const pool = dispatcher.get("https://example.com");
   pool
     .intercept({ headers: { authorization }, path: "/start" })
@@ -60,10 +60,7 @@ it("keeps manifest authorization only on same-origin HTTPS redirects", async () 
     .reply(200, "ok");
 
   const url = "https://example.com/start";
-  const { manifest } = createAuthProviders(url, {
-    archive: "Bearer archive",
-    manifest: authorization,
-  });
+  const { manifest } = createAuthProviders(url, { authorization });
   const response = await fetch(url, { authProvider: manifest, dispatcher });
   await expect(response.text()).resolves.toBe("ok");
   dispatcher.assertNoPendingInterceptors();

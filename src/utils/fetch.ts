@@ -19,7 +19,6 @@ export async function fetch(
     dispatcher = new EnvHttpProxyAgent(),
   }: { authProvider?: AuthProvider; dispatcher?: Dispatcher },
 ) {
-  // Archive-only authentication also requires a trusted manifest.
   if (authProvider) {
     if (new URL(url).protocol !== "https:") {
       throw new HttpsRequiredError();

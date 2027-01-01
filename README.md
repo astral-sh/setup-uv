@@ -127,11 +127,8 @@ Have a look under [Advanced Configuration](#advanced-configuration) for detailed
     # URL to a custom manifest file in the astral-sh/versions format
     manifest-file: ""
 
-    # HTTP Authorization header value for the custom manifest (HTTPS only)
-    manifest-authorization: ""
-
-    # HTTP Authorization header value for uv release archives whose initial URL has the same origin as manifest-file (HTTPS only)
-    archive-authorization: ""
+    # Token for the custom manifest and same-origin uv archives (HTTPS only). Omit the Bearer prefix.
+    authorization: ""
 
     # Use the Astral mirror for the default version manifest and uv release archives
     download-from-astral-mirror: "true"

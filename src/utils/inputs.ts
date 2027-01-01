@@ -113,9 +113,8 @@ export function loadInputs(): SetupInputs {
     core.getInput("download-from-astral-mirror") === "true";
   const manifestFile = core.getInput("manifest-file");
   const auth = createAuthProviders(manifestFile, {
-    archive: getAuthorization("archive-authorization"),
+    authorization: getAuthorization(manifestFile),
     githubToken: core.getInput("github-token") || undefined,
-    manifest: getAuthorization("manifest-authorization"),
   });
   const addProblemMatchers = core.getInput("add-problem-matchers") === "true";
   const quiet = core.getInput("quiet") === "true";
@@ -434,20 +433,21 @@ function getManifestSource(
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
 }
 
-function getAuthorization(input: string): string | undefined {
-  const value = core.getInput(input);
-  if (!value) {
+function getAuthorization(manifestFile: string): string | undefined {
+  const token = core.getInput("authorization");
+  // Do not pass download credentials to uv or other subprocesses.
+  delete process.env.INPUT_AUTHORIZATION;
+  if (!manifestFile || !token) {
     return undefined;
   }
-  core.setSecret(value);
-  // Do not pass download credentials to uv or other subprocesses.
-  delete process.env[`INPUT_${input.toUpperCase()}`];
-  if (/[\r\n]/.test(value)) {
+  core.setSecret(token);
+  // RFC 6750, section 2.1: accept a bearer token, not a complete header.
+  if (!/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
     throw new Error(
-      `${input} must be a single HTTP Authorization header value.`,
+      "authorization must be a raw token without the Bearer prefix.",
     );
   }
-  return value;
+  return `Bearer ${token}`;
 }
 
 function getResolutionStrategy(): ResolutionStrategy {

@@ -101541,24 +101541,25 @@ var import_node_fs6 = __toESM(require("node:fs"), 1);
 var import_node_path2 = __toESM(require("node:path"), 1);
 
 // src/download/auth.ts
-function createAuthProviders(manifestUrl, credentials) {
-  const { manifest, archive, githubToken } = credentials;
-  const httpsOnly = Boolean(manifestUrl && (manifest || archive));
-  const manifestOrigin = httpsOnly ? new URL(manifestUrl).origin : void 0;
+function createAuthProviders(manifestUrl, {
+  authorization,
+  githubToken
+}) {
+  const manifestOrigin = manifestUrl && authorization ? new URL(manifestUrl).origin : void 0;
   return {
     archive(url2) {
       const { origin, protocol } = new URL(url2);
-      if (httpsOnly && protocol !== "https:") {
+      if (manifestOrigin && protocol !== "https:") {
         throw new Error(
           "Archive URLs must use HTTPS when authentication is configured."
         );
       }
-      if (archive && origin === manifestOrigin) {
-        return archive;
+      if (origin === manifestOrigin) {
+        return authorization;
       }
       return origin === "https://github.com" ? githubToken : void 0;
     },
-    manifest: httpsOnly ? (url2) => url2 === manifestUrl ? manifest : void 0 : void 0
+    manifest: manifestOrigin ? (url2) => url2 === manifestUrl ? authorization : void 0 : void 0
   };
 }
 
@@ -102343,9 +102344,8 @@ function loadInputs() {
   const downloadFromAstralMirror = getInput("download-from-astral-mirror") === "true";
   const manifestFile = getInput("manifest-file");
   const auth = createAuthProviders(manifestFile, {
-    archive: getAuthorization("archive-authorization"),
-    githubToken: getInput("github-token") || void 0,
-    manifest: getAuthorization("manifest-authorization")
+    authorization: getAuthorization(manifestFile),
+    githubToken: getInput("github-token") || void 0
   });
   const addProblemMatchers = getInput("add-problem-matchers") === "true";
   const quiet2 = getInput("quiet") === "true";
@@ -102612,19 +102612,19 @@ function getManifestSource(manifestFile, useAstralMirror, authProvider) {
   }
   return useAstralMirror ? ASTRAL_MANIFEST : GITHUB_MANIFEST;
 }
-function getAuthorization(input) {
-  const value = getInput(input);
-  if (!value) {
+function getAuthorization(manifestFile) {
+  const token = getInput("authorization");
+  delete process.env.INPUT_AUTHORIZATION;
+  if (!manifestFile || !token) {
     return void 0;
   }
-  setSecret(value);
-  delete process.env[`INPUT_${input.toUpperCase()}`];
-  if (/[\r\n]/.test(value)) {
+  setSecret(token);
+  if (!/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
     throw new Error(
-      `${input} must be a single HTTP Authorization header value.`
+      "authorization must be a raw token without the Bearer prefix."
     );
   }
-  return value;
+  return `Bearer ${token}`;
 }
 function getResolutionStrategy() {
   const resolutionStrategyInput = getInput("resolution-strategy");

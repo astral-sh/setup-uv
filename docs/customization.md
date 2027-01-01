@@ -77,28 +77,22 @@ The `archive_format` field is currently ignored.
 
 ### Authentication
 
-Store credentials in GitHub Actions secrets. Set `manifest-authorization` for the custom
-manifest and `archive-authorization` for uv release archives. The inputs are independent:
-omit the input for a public resource. To use one credential for both, set both inputs
-to the same value.
+Store only the token in a GitHub Actions secret and pass it directly to `authorization`.
+setup-uv adds the `Bearer` prefix. Do not add it to the secret or the workflow.
 
 ```yaml
 with:
   manifest-file: https://artifacts.example.com/uv.ndjson
-  manifest-authorization: Bearer ${{ secrets.UV_MANIFEST_TOKEN }}
-  archive-authorization: Basic ${{ secrets.UV_ARCHIVE_CREDENTIALS }}
+  authorization: ${{ secrets.UV_TOKEN }}
 ```
 
-Each input takes the full HTTP `Authorization` header value. For Basic authentication,
-store Base64-encoded `username:password` in the secret.
+setup-uv sends the same bearer token to the custom manifest and to archives whose initial
+URL matches the scheme, hostname, and port of `manifest-file`. The paths can differ.
+For archives on `https://github.com`, setup-uv uses `github-token` unless the custom
+token applies.
 
-setup-uv ignores both authorization inputs unless you set `manifest-file`.
-When you set `manifest-file` and provide either credential, the manifest, archives,
-and all redirects must use HTTPS.
-
-setup-uv uses `archive-authorization` only when the initial archive URL has the same
-origin (scheme, hostname, and port) as `manifest-file`. For archives on `https://github.com`,
-setup-uv uses `github-token` unless a same-origin `archive-authorization` applies.
+Without `manifest-file`, setup-uv ignores `authorization`. When you set both inputs,
+the manifest, archives, and all redirects must use HTTPS.
 
 On redirects, setup-uv drops the `Authorization` header when the hostname changes.
 If only the port changes, manifest requests drop the header and archive requests keep it.

@@ -275,7 +275,7 @@ describe("download-version", () => {
     const { archive } = createAuthProviders(
       "https://releases.astral.sh/custom.ndjson",
       {
-        archive: "Bearer archive",
+        authorization: "Bearer private",
         githubToken: "token",
       },
     );
@@ -351,7 +351,7 @@ describe("download-version", () => {
     });
 
     it.each([
-      [mirrorUrl, "Bearer archive"],
+      [mirrorUrl, "Bearer private"],
       [githubUrl, "token"],
       [customUrl, undefined],
     ] as const)("downloads directly from %s", async (url, authorization) => {
